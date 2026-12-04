@@ -14,7 +14,7 @@ RUN mkdir -p /internal/ui/dist && npm run build
 
 # Build stage. CGO stays off: modernc.org/sqlite is pure Go, which is what lets
 # the final image be scratch rather than a distro with a libc in it.
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.26-alpine AS build
 
 WORKDIR /src
 

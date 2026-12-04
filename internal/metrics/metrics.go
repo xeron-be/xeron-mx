@@ -44,6 +44,10 @@ func New(db *store.DB, counters *Counters, token string, log *slog.Logger) *Coll
 
 func (c *Collector) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if c.token == "" && forwarded(r) {
+			http.NotFound(w, r)
+			return
+		}
 		if c.token != "" {
 
 			auth := r.Header.Get("Authorization")
@@ -204,4 +208,17 @@ func escapeLabel(s string) string {
 
 func subtleCompare(a, b string) int {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b))
+}
+
+var forwardingHeaders = []string{
+	"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip",
+}
+
+func forwarded(r *http.Request) bool {
+	for _, h := range forwardingHeaders {
+		if r.Header.Get(h) != "" {
+			return true
+		}
+	}
+	return false
 }

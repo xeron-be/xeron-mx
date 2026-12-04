@@ -56,8 +56,18 @@ smtp:
 
 http:
   addr: ":8080"
-  base_url: ""                  # used to build links in notifications
+  # The address operators reach the panel at, used to build links in
+  # notifications. Behind a reverse proxy that terminates TLS, set it to the
+  # https:// address: that is what marks the session cookie Secure and turns
+  # on HSTS when this process serves plain HTTP.
+  base_url: ""
   session_ttl: 168h
+
+  # Reverse proxies allowed to report the browser's address in
+  # X-Forwarded-For (addresses or CIDR ranges). Without them, everyone behind
+  # the proxy shares its address: one client hitting the login limit locks
+  # out all the others, and the audit log records the proxy.
+  trusted_proxies: []           # e.g. ["127.0.0.1", "10.0.0.0/8"]
 
   # Static certificate files. Leave empty to serve plain HTTP, or use the acme
   # block below to get certificates automatically.
@@ -166,6 +176,9 @@ metrics:
   # When set, /metrics requires `Authorization: Bearer <token>`. Leaving it
   # empty is normal for a target on a private network, but the metrics carry
   # domain names and queue depths, so set one if the port faces the internet.
+  # Without a token, a request carrying forwarding headers (X-Forwarded-For,
+  # Forwarded, X-Real-IP...) gets a 404, which keeps /metrics off a panel
+  # published through a reverse proxy.
   token: ""
 
 # Spam filtering through an rspamd sidecar.

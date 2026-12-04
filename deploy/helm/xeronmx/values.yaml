@@ -102,8 +102,15 @@ submission:
 ui:
   containerPort: 8080
   # The address operators reach the panel at. It is also where the identity
-  # provider sends the browser back after single sign-on.
+  # provider sends the browser back after single sign-on, and an https address
+  # marks the session cookie Secure and turns on HSTS. Left empty with the
+  # ingress enabled, it is built from ui.ingress.host.
   baseURL: ""
+  # Addresses the panel takes X-Forwarded-For from, so the login limit and the
+  # audit log see the browser's address rather than the ingress controller's.
+  # Left empty with the ingress enabled and a ClusterIP service, the private
+  # ranges pod networks use are trusted.
+  trustedProxies: []
   service:
     type: ClusterIP
     port: 8080
@@ -178,8 +185,9 @@ maintenance:
 
 metrics:
   enabled: true
-  # Leave empty for an open /metrics inside the cluster, or set it (or
-  # existingSecret) to require a bearer token.
+  # Without a token, /metrics answers only direct scrapes: a request that
+  # carries forwarding headers, such as one through the ingress, gets a 404.
+  # Set it (or existingSecret) to require a bearer token everywhere.
   token: ""
   serviceMonitor:
     enabled: false

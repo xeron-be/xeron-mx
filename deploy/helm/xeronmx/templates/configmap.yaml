@@ -59,6 +59,14 @@ the pod would refuse to start, on a value that looks perfectly reasonable.
 
 {{- if .Values.ui.baseURL -}}
 {{- $_ := set (get $cfg "http") "base_url" .Values.ui.baseURL -}}
+{{- else if and .Values.ui.ingress.enabled .Values.ui.ingress.host -}}
+{{- $_ := set (get $cfg "http") "base_url" (printf "%s://%s" (ternary "https" "http" .Values.ui.ingress.tls.enabled) .Values.ui.ingress.host) -}}
+{{- end -}}
+
+{{- if .Values.ui.trustedProxies -}}
+{{- $_ := set (get $cfg "http") "trusted_proxies" .Values.ui.trustedProxies -}}
+{{- else if and .Values.ui.ingress.enabled (eq .Values.ui.service.type "ClusterIP") -}}
+{{- $_ := set (get $cfg "http") "trusted_proxies" (list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "fc00::/7") -}}
 {{- end -}}
 
 {{- if .Values.acme.enabled -}}

@@ -26,6 +26,7 @@ import (
 	"github.com/xeron-be/xeron-mx/internal/maintenance"
 	"github.com/xeron-be/xeron-mx/internal/metrics"
 	"github.com/xeron-be/xeron-mx/internal/oidc"
+	"github.com/xeron-be/xeron-mx/internal/proxy"
 	"github.com/xeron-be/xeron-mx/internal/ratelimit"
 	"github.com/xeron-be/xeron-mx/internal/ses"
 	"github.com/xeron-be/xeron-mx/internal/spam"
@@ -47,6 +48,7 @@ type Server struct {
 	hub      *Hub
 	limiter  *ratelimit.Limiter
 	metrics  *metrics.Collector
+	proxies  []*net.IPNet
 
 	maintenance *maintenance.Manager
 	diskPath    string
@@ -79,6 +81,11 @@ func New(cfg config.HTTPConfig, smtpCfg config.SMTPConfig, queueCfg config.Queue
 		hub:     NewHub(),
 		limiter: ratelimit.New(loginMaxTries, loginWindow),
 		metrics: collector,
+	}
+	if trusted, err := proxy.ParseTrusted(cfg.TrustedProxies); err == nil {
+		s.proxies = trusted
+	} else {
+		log.Warn("http.trusted_proxies ignored", "error", err)
 	}
 	if queueCfg.MinFreeDiskBytes > 0 {
 		s.minDisk = queueCfg.MinFreeDiskBytes
@@ -244,7 +251,7 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("GET /metrics", s.metrics.Handler())
 	}
 
-	return s.withSecurityHeaders(s.withSameOrigin(s.withLogging(mux)))
+	return s.withForwardedClient(s.withSecurityHeaders(s.withSameOrigin(s.withLogging(mux))))
 }
 
 func (s *Server) ListenAndServe(ctx context.Context) error {
@@ -532,7 +539,10 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	})
 }
 
-func (s *Server) secure() bool { return s.cfg.TLSCert != "" || s.tlsConfig != nil }
+func (s *Server) secure() bool {
+	return s.cfg.TLSCert != "" || s.tlsConfig != nil ||
+		strings.HasPrefix(strings.ToLower(strings.TrimSpace(s.cfg.BaseURL)), "https://")
+}
 
 func pathID(r *http.Request) (int64, error) {
 	return strconv.ParseInt(r.PathValue("id"), 10, 64)
@@ -551,6 +561,50 @@ const (
 	loginWindow   = 15 * time.Minute
 	loginMaxTries = 10
 )
+
+func (s *Server) withForwardedClient(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if ip := s.forwardedClient(r); ip != "" {
+			r = r.Clone(r.Context())
+			r.RemoteAddr = net.JoinHostPort(ip, "0")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) forwardedClient(r *http.Request) string {
+	if len(s.proxies) == 0 || !s.trustedProxy(net.ParseIP(clientIP(r))) {
+		return ""
+	}
+	var hops []string
+	for _, v := range r.Header.Values("X-Forwarded-For") {
+		hops = append(hops, strings.Split(v, ",")...)
+	}
+	found := ""
+	for i := len(hops) - 1; i >= 0; i-- {
+		ip := net.ParseIP(strings.TrimSpace(hops[i]))
+		if ip == nil {
+			break
+		}
+		found = ip.String()
+		if !s.trustedProxy(ip) {
+			break
+		}
+	}
+	return found
+}
+
+func (s *Server) trustedProxy(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	for _, n := range s.proxies {
+		if n.Contains(ip) {
+			return true
+		}
+	}
+	return false
+}
 
 func clientIP(r *http.Request) string {
 	host, _, err := net.SplitHostPort(r.RemoteAddr)

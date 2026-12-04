@@ -291,6 +291,8 @@ type HTTPConfig struct {
 
 	BaseURL string `yaml:"base_url"`
 
+	TrustedProxies []string `yaml:"trusted_proxies"`
+
 	SessionTTL time.Duration `yaml:"session_ttl"`
 	TLSCert    string        `yaml:"tls_cert"`
 	TLSKey     string        `yaml:"tls_key"`
@@ -544,6 +546,9 @@ func applyEnv(cfg *Config) {
 	if v, ok := os.LookupEnv("XERONMX_SMTP_PROXY_PROTOCOL_TRUSTED"); ok {
 		cfg.SMTP.ProxyProtocolTrusted = strings.Split(v, ",")
 	}
+	if v, ok := os.LookupEnv("XERONMX_HTTP_TRUSTED_PROXIES"); ok {
+		cfg.HTTP.TrustedProxies = strings.Split(v, ",")
+	}
 	if v, ok := os.LookupEnv("XERONMX_SMTP_MAX_CONNECTIONS"); ok {
 		if n, err := strconv.Atoi(v); err == nil {
 			cfg.SMTP.MaxConnections = n
@@ -665,6 +670,9 @@ func applyEnv(cfg *Config) {
 func (c *Config) Validate() error {
 	if _, err := proxy.ParseTrusted(c.SMTP.ProxyProtocolTrusted); err != nil {
 		return fmt.Errorf("smtp.proxy_protocol_trusted: %w", err)
+	}
+	if _, err := proxy.ParseTrusted(c.HTTP.TrustedProxies); err != nil {
+		return fmt.Errorf("http.trusted_proxies: %w", err)
 	}
 	if c.DataDir == "" {
 		return fmt.Errorf("data_dir must not be empty")

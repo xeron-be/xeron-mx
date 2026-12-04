@@ -38,6 +38,9 @@ func TestHelmChartRendersLoadableConfig(t *testing.T) {
 			if !c.SMTP.SenderAuth || c.Queue.Bounces != BouncesAuthenticated {
 				t.Fatalf("sender_auth %v, bounces %q; want the daemon's defaults", c.SMTP.SenderAuth, c.Queue.Bounces)
 			}
+			if c.HTTP.BaseURL != "" || len(c.HTTP.TrustedProxies) != 0 {
+				t.Fatalf("base_url %q, trusted_proxies %v without an ingress", c.HTTP.BaseURL, c.HTTP.TrustedProxies)
+			}
 		}},
 		{"sender auth and bounces off", []string{
 			"--set", "smtp.senderAuth=false",
@@ -84,7 +87,27 @@ func TestHelmChartRendersLoadableConfig(t *testing.T) {
 			"--set", "smtp.tlsSecretName=mx2-tls",
 			"--set", "ui.ingress.enabled=true",
 			"--set", "ui.ingress.host=mx2.example.com",
-		}, nil},
+		}, func(t *testing.T, c *Config) {
+			if c.HTTP.BaseURL != "https://mx2.example.com" {
+				t.Fatalf("base_url = %q; want it built from the ingress host", c.HTTP.BaseURL)
+			}
+			if len(c.HTTP.TrustedProxies) == 0 {
+				t.Fatal("trusted_proxies is empty behind the ingress; every login would share the controller's address")
+			}
+		}},
+		{"explicit base url and proxies", []string{
+			"--set", "ui.ingress.enabled=true",
+			"--set", "ui.ingress.host=mx2.example.com",
+			"--set", "ui.baseURL=https://panel.example.com",
+			"--set", "ui.trustedProxies={10.42.0.0/16}",
+		}, func(t *testing.T, c *Config) {
+			if c.HTTP.BaseURL != "https://panel.example.com" {
+				t.Fatalf("base_url = %q", c.HTTP.BaseURL)
+			}
+			if len(c.HTTP.TrustedProxies) != 1 || c.HTTP.TrustedProxies[0] != "10.42.0.0/16" {
+				t.Fatalf("trusted_proxies = %v", c.HTTP.TrustedProxies)
+			}
+		}},
 		{"acme, spam and alerts", []string{
 			"--set", "acme.enabled=true",
 			"--set", "acme.termsAgreed=true",

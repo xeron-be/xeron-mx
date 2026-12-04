@@ -6,6 +6,26 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+
+- Inbound SMTP could be made to exhaust memory without authentication: after a
+  `BDAT` chunk that was not the last, go-smtp v0.25.0 read the next line with
+  no length limit (GO-2026-7029). go-smtp is now v0.25.1
+- Behind a TLS reverse proxy, such as the Helm ingress, the session and SSO
+  cookies were set without `Secure` and no HSTS was sent. An `https://`
+  `http.base_url` now marks them Secure and enables HSTS, and the chart builds
+  the base URL from `ui.ingress.host` when it is not set
+- Without `metrics.token`, `/metrics` was reachable through the ingress and
+  listed every domain on the node. A request carrying forwarding headers now
+  gets a 404 unless a token is set
+- Behind a reverse proxy, every client shared the proxy's address, so ten wrong
+  passwords from anyone blocked password login for everyone. The new
+  `http.trusted_proxies` setting takes the client address from
+  `X-Forwarded-For` sent by those proxies; the chart trusts the private ranges
+  when the ingress is enabled
+- Builds use Go 1.26 instead of 1.25, which no longer receives security fixes,
+  and `golang.org/x/net` is v0.60.0. CI now runs `govulncheck`
+
 ## [1.1.0] - 2026-11-10
 
 ### Changed

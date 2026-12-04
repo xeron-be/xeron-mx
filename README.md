@@ -367,7 +367,7 @@ The chart deploys a `StatefulSet` ensuring dedicated persistent volumes per repl
 
 ## Building from Source
 
-Requirements: Go 1.25 or newer, Node.js 22 (for UI assets). No CGO is required.
+Requirements: Go 1.26 or newer, Node.js 22 (for UI assets). No CGO is required.
 
 ```bash
 git clone https://github.com/xeron-be/xeron-mx.git
