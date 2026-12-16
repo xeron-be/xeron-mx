@@ -12,7 +12,7 @@ export function queueBreakdown(s: Status): { stuck: number; inQuarantine: number
 export function Dashboard({ refreshKey }: { refreshKey: number }) {
     const t = useT();
     const status = useAsync<Status>(api.status, [refreshKey]);
-    const events = useAsync<{ events: TimelineEvent[] }>(() => api.listEvents(12), [refreshKey]);
+    const events = useAsync<{ events: TimelineEvent[] }>(() => api.listEvents({ limit: 12 }), [refreshKey]);
 
     if (status.error) return <Alert>{status.error}</Alert>;
     if (!status.data) return <div className="empty">{t("common.loading")}</div>;

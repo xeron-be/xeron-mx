@@ -110,6 +110,11 @@ func (s *Server) handleUpdateARC(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.log.Info("node arc key toggled", "active", *req.Enabled)
+	s.audit(r.Context(), r, &store.Event{
+		Type: store.EventDKIMUpdated,
+		Data: map[string]any{"domain": s.arcDomain, "selector": k.Selector, "enabled": *req.Enabled,
+			"forced": req.Force, "purpose": "arc"},
+	})
 	k, _ = s.db.NodeKeyFor(r.Context(), store.NodeKeyARC)
 	s.ok(w, http.StatusOK, s.arcJSON(k))
 }

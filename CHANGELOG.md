@@ -6,6 +6,31 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.1] - 2026-12-17
+
+### Changed
+
+- The *Timeline* page is a table (date, event, domain, detail, who) of 25
+  events per page with a pager, newest first; clicking the date column puts
+  the oldest first. A search box, as in the queue, matches the event type and
+  its translated name, the domain, the account, the message id and any
+  recorded value (address, IP, reason). `GET /api/v1/events` takes `offset`,
+  `q`, `types` (extra event types a search also matches) and `order=asc`, and
+  answers `count` and `total` next to `events`; without them it answers as
+  before
+
+### Fixed
+
+- Changing a setting left no trace in the timeline: domain settings
+  (`domain_updated`, with each changed field's old and new value, for instance
+  `accept_mode`), filters (`filter_updated`), outbound routes (`route_updated`,
+  saying the relay password changed without showing it), turning DKIM or the
+  node's ARC key on or off (`dkim_key_updated`) and submission accounts
+  (`smtp_user_updated`) are now audited, as are clearing a domain's recipient
+  check cache (`recipient_checks_cleared`) and removing a cluster node
+  (`cluster_node_forgotten`). An update that changes nothing records nothing.
+  The timeline lists the changes as "field: old → new"
+
 ## [1.2.0] - 2026-12-16
 
 ### Security
@@ -843,7 +868,8 @@ otherwise take for an accident.
   the load balancer's address for every sender; configure the PROXY protocol
   (`smtp.proxyProtocolTrusted`) with such a balancer
 
-[Unreleased]: https://github.com/xeron-be/xeron-mx/compare/v1.2.0...HEAD
+[Unreleased]: https://github.com/xeron-be/xeron-mx/compare/v1.2.1...HEAD
+[1.2.1]: https://github.com/xeron-be/xeron-mx/releases/tag/v1.2.1
 [1.2.0]: https://github.com/xeron-be/xeron-mx/releases/tag/v1.2.0
 [1.1.0]: https://github.com/xeron-be/xeron-mx/releases/tag/v1.1.0
 [1.0.0]: https://github.com/xeron-be/xeron-mx/releases/tag/v1.0.0

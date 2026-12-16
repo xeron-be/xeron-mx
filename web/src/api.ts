@@ -848,7 +848,15 @@ export const api = {
         field?: string;
     }) => post<FilterTestResult>("/filters/test", body),
 
-    listEvents: (limit = 100) => request<{ events: TimelineEvent[] }>(`/events?limit=${limit}`),
+    listEvents: (params: { limit?: number; offset?: number; q?: string; types?: string[]; order?: "asc" | "desc" } = {}) => {
+        const q = new URLSearchParams();
+        q.set("limit", String(params.limit ?? 100));
+        if (params.offset) q.set("offset", String(params.offset));
+        if (params.q) q.set("q", params.q);
+        if (params.q && params.types?.length) q.set("types", params.types.join(","));
+        if (params.order === "asc") q.set("order", "asc");
+        return request<{ events: TimelineEvent[]; count: number; total: number }>(`/events?${q}`);
+    },
 
     listSMTPUsers: () => request<{ accounts: SMTPUser[] }>("/smtp-users"),
     createSMTPUser: (username: string, password: string, allowedDomains: string[]) =>

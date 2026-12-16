@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from "vitest";
-import { describeEvent, detailRows, timelineLabel } from "../src/pages/Events";
+import { describeEvent, detailRows, eventDetail, eventParts, timelineLabel } from "../src/pages/Events";
+import { eventTypesLabelled } from "../src/format";
 import { setLang } from "../src/i18n";
 
 beforeEach(() => setLang("en"));
@@ -77,5 +78,78 @@ describe("timeline labels", () => {
             .toBe("Sent to the recipient");
         expect(timelineLabel({ id: 13, type: "mail_delivered", created_at: at, data: {} }))
             .not.toBe("Sent to the recipient");
+    });
+});
+
+describe("setting changes", () => {
+    const updated = {
+        id: 20, type: "domain_updated", created_at: at, user: "admin@example.com", domain_name: "example.org",
+        data: {
+            name: "example.org", by: "admin@example.com", ip: "203.0.113.7",
+            changes: {
+                accept_mode: { from: "always", to: "outage" },
+                fallback_hosts: { from: [], to: ["mx2.example.org"] },
+            },
+        },
+    };
+
+    it("lists each changed field with its old and new value", () => {
+        expect(timelineLabel(updated)).toBe("Domain settings changed");
+        expect(describeEvent(updated)).toBe(
+            "example.org · accept_mode: always → outage · fallback_hosts: — → mx2.example.org · by admin@example.com · from 203.0.113.7",
+        );
+    });
+
+    it("gives one detail row per changed field", () => {
+        const rows = detailRows(updated);
+        expect(rows).toContainEqual(["accept_mode", "always → outage"]);
+        expect(rows).toContainEqual(["fallback_hosts", "— → mx2.example.org"]);
+        expect(rows.some(([, v]) => v.includes("{"))).toBe(false);
+    });
+
+    it("says a relay password changed without showing it and names the route", () => {
+        expect(
+            describeEvent({
+                id: 21, type: "route_updated", created_at: at,
+                data: { destination: "partner.example", relay_password_changed: true, changes: {} },
+            }),
+        ).toBe("partner.example · relay password changed");
+    });
+
+    it("says whether signing or an account was turned on or off", () => {
+        expect(
+            describeEvent({ id: 22, type: "smtp_user_updated", created_at: at, data: { username: "mailserver", enabled: false } }),
+        ).toBe("mailserver · turned off");
+        expect(timelineLabel({ id: 23, type: "cluster_node_forgotten", created_at: at, data: { node: "mx-9" } }))
+            .toBe("Cluster node removed");
+    });
+});
+
+describe("timeline table", () => {
+    const login = {
+        id: 30, type: "login", created_at: at, user: "admin@example.com",
+        data: { by: "admin@example.com", second_factor: "totp", ip: "203.0.113.7" },
+    };
+
+    it("splits a line into domain, detail and actor columns", () => {
+        const deleted = {
+            id: 31, type: "domain_deleted", created_at: at, user: "admin@example.com",
+            data: { name: "example.org", by: "admin@example.com", via_token: "billing", ip: "203.0.113.7" },
+        };
+        const p = eventParts(deleted);
+        expect(p.subject).toBe("example.org");
+        expect(p.by).toEqual(["admin@example.com", "via the token “billing”"]);
+        expect(eventDetail(deleted)).toBe("from 203.0.113.7");
+        expect(eventDetail(login)).toContain("203.0.113.7");
+        expect(eventParts(login).subject).toBe("");
+    });
+
+    it("finds event types by their label in the current language", () => {
+        expect(eventTypesLabelled("signed in")).toContain("login");
+        expect(eventTypesLabelled("domain settings")).toEqual(["domain_updated"]);
+        expect(eventTypesLabelled("  ")).toEqual([]);
+        setLang("fr");
+        expect(eventTypesLabelled("connexion")).toContain("login");
+        expect(eventTypesLabelled("domaine ajouté")).toEqual(["domain_added"]);
     });
 });

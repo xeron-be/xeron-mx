@@ -106,3 +106,42 @@ test("the panel switches language", async ({ page }) => {
     await expect(page.getByRole("heading", { name: "Consommation" })).toBeVisible();
     await page.getByLabel("Langue").selectOption("en");
 });
+
+test("the timeline is a paged, searchable and sortable table", async ({ page }) => {
+    const domains = await (await page.request.get("/api/v1/domains")).json();
+    const id = domains.domains.find((d: { name: string }) => d.name === DOMAIN).id;
+    for (let i = 0; i < 28; i++) {
+        const res = await page.request.patch(`/api/v1/domains/${id}`, {
+            data: { accept_mode: i % 2 === 0 ? "outage" : "always" },
+        });
+        expect(res.ok()).toBeTruthy();
+    }
+
+    await page.getByRole("button", { name: "Timeline" }).click();
+    const table = page.locator("table.events-table");
+    await expect(table.getByRole("columnheader", { name: /Date/ })).toBeVisible();
+    await expect(table.locator("tbody > tr")).toHaveCount(25);
+    await expect(page.getByText(/Page 1 of \d+/)).toBeVisible();
+
+    await page.getByRole("button", { name: "Next" }).click();
+    await expect(page.getByText(/Page 2 of \d+/)).toBeVisible();
+    await page.getByRole("button", { name: "Previous" }).click();
+
+    const newest = await table.locator("tbody > tr").first().locator("td").first().getAttribute("title");
+    await table.getByRole("button", { name: /Date/ }).click();
+    await expect(table.locator("tbody > tr").first().getByText("Daemon started")).toBeVisible();
+    await table.getByRole("button", { name: /Date/ }).click();
+    await expect(table.locator("tbody > tr").first().locator("td").first()).toHaveAttribute("title", newest ?? "");
+
+    await page.getByPlaceholder(/Event, domain, account/).fill("Domain added");
+    await page.getByRole("button", { name: "Search" }).click();
+    await expect(table.locator("tbody > tr")).toHaveCount(1);
+    await expect(table.getByRole("cell", { name: DOMAIN })).toBeVisible();
+    await expect(page.getByRole("navigation", { name: "Pages" })).toHaveCount(0);
+
+    await page.getByPlaceholder(/Event, domain, account/).fill("accept_mode");
+    await page.getByRole("button", { name: "Search" }).click();
+    await expect(page.getByText("25 shown of 28")).toBeVisible();
+    await table.locator("tbody > tr").first().getByRole("button", { name: "Details" }).click();
+    await expect(page.getByText(/always → outage|outage → always/).last()).toBeVisible();
+});

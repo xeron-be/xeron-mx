@@ -82,5 +82,8 @@ func (s *Server) handleClearRecipientChecks(w http.ResponseWriter, r *http.Reque
 		s.fail(w, r, http.StatusInternalServerError, ErrRecipientsUpdateFailed)
 		return
 	}
+	s.audit(r.Context(), r, &store.Event{
+		Type: store.EventRecipientChecksCleared, DomainID: &d.ID, Data: map[string]any{"domain": d.Name},
+	})
 	s.ok(w, http.StatusOK, map[string]any{"cleared": true})
 }
