@@ -102,8 +102,18 @@ submission:
 ui:
   containerPort: 8080
   # The address operators reach the panel at. It is also where the identity
-  # provider sends the browser back after single sign-on.
+  # provider sends the browser back after single sign-on, and an https address
+  # marks the session cookie Secure and turns on HSTS. Left empty with the
+  # ingress enabled, it is built from ui.ingress.host.
   baseURL: ""
+  # Addresses the panel takes X-Forwarded-For from, so the login limit and the
+  # audit log see the browser's address rather than the ingress controller's.
+  # Left empty with the ingress enabled and a ClusterIP service, the private
+  # ranges pod networks use are trusted.
+  trustedProxies: []
+  # Require a second factor (authenticator app or security key) from every
+  # administrator who signs in with a password.
+  requireAdmin2FA: false
   service:
     type: ClusterIP
     port: 8080
@@ -138,6 +148,9 @@ queue:
 
 health:
   interval: 30s
+  # Probes slow down to this while the primary is up with nothing waiting for
+  # it; "0s" probes at interval all the time.
+  idleInterval: 2m
   failureThreshold: 3
   successThreshold: 2
 
@@ -176,10 +189,16 @@ dnsbl:
 maintenance:
   drain: false
 
+# Domain under which the node's own ARC key is published, to seal mail for
+# domains without a DKIM key of their own. Empty turns it off.
+arc:
+  domain: ""
+
 metrics:
   enabled: true
-  # Leave empty for an open /metrics inside the cluster, or set it (or
-  # existingSecret) to require a bearer token.
+  # Without a token, /metrics answers only direct scrapes: a request that
+  # carries forwarding headers, such as one through the ingress, gets a 404.
+  # Set it (or existingSecret) to require a bearer token everywhere.
   token: ""
   serviceMonitor:
     enabled: false
@@ -233,14 +252,17 @@ oidc:
 
 # Peer awareness between replicas.
 #
-# This does NOT replicate the queue, and no setting here will. Two replicas are
-# two independent backup MX nodes: DNS hands senders both, each accepts what it
-# is given, and each drains its own spool to the same primary. Nothing is lost
-# when one is down, because the sender used the other one.
-#
-# What this gives you is the fleet in one view, and configuration that cannot
+# Two replicas are two backup MX nodes: DNS hands senders both, each accepts
+# what it is given, and each drains its own spool to the same primary. On its
+# own this gives you the fleet in one view, and configuration that cannot
 # silently differ between nodes — a domain that exists on one and not the other
 # is a backup MX answering 550 to half the internet.
+#
+# With replication on, each node also streams a copy of every message it
+# accepts to another replica before answering 250. A copy is dropped once the
+# original is delivered; if a node stays silent for takeoverAfter, the replica
+# holding its copies delivers them instead, and the returning node drops what
+# was taken over. Losing a volume then no longer loses the mail on it.
 #
 # Peer addresses are generated from the StatefulSet, so nothing has to be listed
 # by hand: replica N is always reachable at the same in-cluster name.
@@ -252,6 +274,17 @@ cluster:
   interval: 30s
   # At least 16 characters. Every node needs the same one. Prefer existingSecret.
   secret: ""
+  replication:
+    enabled: false
+    # Answer 451 rather than 250 when no other replica took the copy, so a
+    # sender retries later instead of trusting a single disk. Leave it off with
+    # fewer than three replicas: a rolling restart would defer all mail.
+    required: false
+    # How long a replica must be silent before another delivers its mail. At
+    # least three cluster intervals; mail it sent just before going silent may
+    # be delivered twice, which is why this is not shorter.
+    takeoverAfter: 30m
+    timeout: 30s
 
 # A pre-existing Secret holding any of:
 #   XERONMX_CLUSTER_SECRET, XERONMX_OIDC_CLIENT_SECRET,

@@ -18,9 +18,6 @@ spec:
     {{- toYaml . | nindent 4 }}
   {{- end }}
   {{- if and .Values.smtp.service.externalTrafficPolicy (ne .Values.smtp.service.type "ClusterIP") }}
-  # Without Local, every sender appears to come from a cluster node. That breaks
-  # per-source rate limiting, makes the received headers wrong, and leaves the
-  # logs unable to answer who sent what.
   externalTrafficPolicy: {{ .Values.smtp.service.externalTrafficPolicy }}
   {{- end }}
   selector:

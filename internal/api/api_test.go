@@ -33,6 +33,11 @@ type testAPI struct {
 
 func newTestAPI(t *testing.T) *testAPI {
 	t.Helper()
+	return newTestAPIWith(t, nil)
+}
+
+func newTestAPIWith(t *testing.T, tweak func(*config.Config)) *testAPI {
+	t.Helper()
 	dir := t.TempDir()
 
 	db, err := store.Open(context.Background(), filepath.Join(dir, "test.db"))
@@ -48,6 +53,9 @@ func newTestAPI(t *testing.T) *testAPI {
 
 	cfg := config.Default()
 	cfg.SMTP.Hostname = "mx2.test.example"
+	if tweak != nil {
+		tweak(&cfg)
+	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	collector := metrics.New(db, &metrics.Counters{}, "", log)

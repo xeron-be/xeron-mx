@@ -37,6 +37,13 @@ type configDomain struct {
 	RetentionHours   int    `yaml:"retention_hours,omitempty"`
 	Enabled          *bool  `yaml:"enabled,omitempty"`
 
+	FallbackHosts    *[]string `yaml:"fallback_hosts,omitempty"`
+	ProbeInterval    *int      `yaml:"probe_interval_seconds,omitempty"`
+	AcceptMode       string    `yaml:"accept_mode,omitempty"`
+	VerifyRecipients *bool     `yaml:"recipient_verification,omitempty"`
+	MXHostname       *string   `yaml:"mx_hostname,omitempty"`
+	ReportTo         *[]string `yaml:"report_to,omitempty"`
+
 	Recipients *[]string `yaml:"recipients,omitempty"`
 }
 
@@ -86,7 +93,15 @@ func (s *Server) ExportConfigYAML(ctx context.Context) ([]byte, error) {
 			MonthlySendLimit: d.MonthlySendLimit,
 			RetentionHours:   d.RetentionHours,
 			Enabled:          &enabled,
+			AcceptMode:       d.AcceptMode,
 		}
+		fallback, reportTo := nonNil(d.FallbackHosts), nonNil(d.ReportTo)
+		probe, verify, mx := 0, d.VerifyRecipients, d.MXHostname
+		if d.ProbeInterval != nil {
+			probe = *d.ProbeInterval
+		}
+		cd.FallbackHosts, cd.ReportTo = &fallback, &reportTo
+		cd.ProbeInterval, cd.VerifyRecipients, cd.MXHostname = &probe, &verify, &mx
 		list, err := s.db.DomainRecipients(ctx, d.ID)
 		if err != nil {
 			return nil, fmt.Errorf("read recipients of %s: %w", d.Name, err)
@@ -266,6 +281,12 @@ func (s *Server) planImport(ctx context.Context, doc *configDocument) (*importPl
 			MonthlySendLimit: cd.MonthlySendLimit,
 			RetentionHours:   cd.RetentionHours,
 			Enabled:          cd.Enabled,
+			AcceptMode:       cd.AcceptMode,
+			VerifyRecipients: cd.VerifyRecipients,
+			ProbeInterval:    cd.ProbeInterval,
+			FallbackHosts:    cd.FallbackHosts,
+			MXHostname:       cd.MXHostname,
+			ReportTo:         cd.ReportTo,
 		}
 		d, errMsg := s.domainFromRequest(req, existing)
 		if errMsg != "" {
@@ -409,11 +430,24 @@ func (s *Server) applyImport(ctx context.Context, plan *importPlan) error {
 func sameDomain(a, b *store.Domain) bool {
 	if a.PrimaryHost != b.PrimaryHost || a.PrimaryPort != b.PrimaryPort ||
 		a.PrimaryTLS != b.PrimaryTLS || a.RetentionHours != b.RetentionHours ||
-		a.Enabled != b.Enabled {
+		a.Enabled != b.Enabled || a.AcceptMode != b.AcceptMode || a.VerifyRecipients != b.VerifyRecipients ||
+		a.MXHostname != b.MXHostname || !slices.Equal(a.FallbackHosts, b.FallbackHosts) ||
+		!slices.Equal(a.ReportTo, b.ReportTo) || !sameInt(a.ProbeInterval, b.ProbeInterval) {
 		return false
 	}
 	return sameLimit(a.MaxQueueMessages, b.MaxQueueMessages) &&
 		sameLimit(a.MonthlySendLimit, b.MonthlySendLimit)
+}
+
+func sameInt(a, b *int) bool {
+	switch {
+	case a == nil && b == nil:
+		return true
+	case a == nil || b == nil:
+		return false
+	default:
+		return *a == *b
+	}
 }
 
 func sameLimit(a, b *int64) bool {

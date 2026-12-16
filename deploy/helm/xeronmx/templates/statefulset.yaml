@@ -6,13 +6,6 @@ metadata:
   labels:
     {{- include "xeronmx.labels" . | nindent 4 }}
 spec:
-  # A StatefulSet, not a Deployment, and not because of ordering.
-  #
-  # Every replica needs its own spool: a SQLite database beside a directory of
-  # encrypted message bodies. Two pods on one ReadWriteOnce volume is data
-  # corruption, and a Deployment with volumeClaimTemplates does not exist. The
-  # stable pod names are a second benefit — they are what lets the cluster peer
-  # list be generated rather than configured.
   serviceName: {{ include "xeronmx.headlessName" . }}
   replicas: {{ .Values.replicaCount }}
   podManagementPolicy: Parallel
@@ -24,9 +17,6 @@ spec:
   template:
     metadata:
       annotations:
-        # Roll the pods when the rendered configuration changes. Without this a
-        # `helm upgrade` that only edits values leaves every pod running the
-        # previous config until something else happens to restart it.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
@@ -73,17 +63,12 @@ spec:
                 fieldRef:
                   fieldPath: metadata.name
             {{- if .Values.cluster.enabled }}
-            # The pod name is stable across rescheduling, which is exactly what
-            # a node id has to be.
             - name: XERONMX_CLUSTER_NODE_ID
               value: "$(POD_NAME)"
             - name: XERONMX_CLUSTER_ADVERTISE_URL
               value: "http://$(POD_NAME).{{ include "xeronmx.headlessName" . }}.{{ .Release.Namespace }}.svc.cluster.local:{{ .Values.ui.containerPort }}"
             - name: XERONMX_CLUSTER_PEERS
               value: {{ include "xeronmx.peerList" . | quote }}
-            # Naming the primary rather than assigning a role is what lets one
-            # ConfigMap serve every replica: each pod compares its own id to
-            # this and works out what it is.
             - name: XERONMX_CLUSTER_PRIMARY_NODE_ID
               value: "{{ $fullName }}-0"
             {{- end }}
@@ -109,9 +94,6 @@ spec:
               mountPath: /etc/xeronmx/tls
               readOnly: true
             {{- end }}
-          # /healthz answers without touching the database, so a slow query
-          # cannot get a healthy pod killed. Readiness and liveness both use it;
-          # what differs is the consequence.
           startupProbe:
             httpGet:
               path: /healthz
@@ -143,8 +125,6 @@ spec:
             secretName: {{ .Values.smtp.tlsSecretName }}
         {{- end }}
         {{- if not .Values.persistence.enabled }}
-        # Explicitly opted out of persistence. Everything queued dies with the
-        # pod, which defeats the point of a backup MX; only useful for a demo.
         - name: data
           emptyDir: {}
         {{- end }}

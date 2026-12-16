@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/textproto"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -824,5 +825,46 @@ func TestMailThroughATrustedBalancerKeepsTheClientAddress(t *testing.T) {
 	body, _ := io.ReadAll(rc)
 	if !strings.HasPrefix(string(body), "Received: from client.example ([203.0.113.7])") {
 		t.Fatalf("trace header = %q", string(body)[:80])
+	}
+}
+
+func TestALongLineAfterAPartialChunkIsRefused(t *testing.T) {
+	h := newHarness(t)
+	h.addDomain(t, "known.example", true)
+
+	conn, err := net.DialTimeout("tcp", h.addr, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	conn.SetDeadline(time.Now().Add(10 * time.Second))
+	text := textproto.NewConn(conn)
+
+	expect := func(cmd string, code int) {
+		t.Helper()
+		if cmd != "" {
+			if err := text.PrintfLine("%s", cmd); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, _, err := text.ReadResponse(code); err != nil {
+			t.Fatalf("%q: %v", cmd, err)
+		}
+	}
+	expect("", 220)
+	expect("EHLO client.example", 250)
+	expect("MAIL FROM:<a@b.example>", 250)
+	expect("RCPT TO:<user@known.example>", 250)
+	if _, err := io.WriteString(conn, "BDAT 5\r\nhello"); err != nil {
+		t.Fatal(err)
+	}
+	expect("", 250)
+
+	if _, err := io.WriteString(conn, "NOOP "+strings.Repeat("A", 4096)+"\r\n"); err != nil {
+		t.Fatal(err)
+	}
+	code, msg, err := text.ReadResponse(0)
+	if err == nil && code/100 == 2 {
+		t.Fatalf("a %d-byte line after a partial BDAT chunk was read whole: %d %s", 4101, code, msg)
 	}
 }

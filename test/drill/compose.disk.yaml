@@ -1,0 +1,9 @@
+services:
+  xeronmx:
+    volumes: !override
+      - ${XERONMX_BINARY:-../../bin/xeronmx}:/usr/local/bin/xeronmx:ro
+      - ./drill.yaml:/etc/xeronmx/xeronmx.yaml:ro
+    tmpfs:
+      - /var/lib/xeronmx:size=96m
+    environment:
+      XERONMX_QUEUE_MIN_FREE_DISK_BYTES: "50331648"

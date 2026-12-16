@@ -17,14 +17,19 @@ func (db *DB) CreateDomain(ctx context.Context, d *Domain) (int64, error) {
 	}
 	defer tx.Rollback()
 
+	fallback, reportTo := listJSON(d.FallbackHosts), listJSON(d.ReportTo)
 	res, err := tx.ExecContext(ctx, `
 		INSERT INTO domains (name, primary_host, primary_port, primary_tls,
 		                     max_queue_messages, monthly_send_limit, retention_hours, enabled,
-		                     created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		                     created_at, updated_at,
+		                     fallback_hosts, probe_interval_seconds, accept_mode,
+		                     verify_recipients, mx_hostname, report_to)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		normalizeDomain(d.Name), d.PrimaryHost, d.PrimaryPort, d.PrimaryTLS,
 		d.MaxQueueMessages, d.MonthlySendLimit, d.RetentionHours, boolToInt(d.Enabled),
-		formatTime(now), formatTime(now))
+		formatTime(now), formatTime(now),
+		fallback, d.ProbeInterval, acceptMode(d.AcceptMode),
+		boolToInt(d.VerifyRecipients), normalizeDomain(d.MXHostname), reportTo)
 	if err != nil {
 		return 0, fmt.Errorf("store: create domain: %w", err)
 	}
@@ -73,10 +78,14 @@ func (db *DB) UpdateDomain(ctx context.Context, d *Domain) error {
 		UPDATE domains
 		SET primary_host = ?, primary_port = ?, primary_tls = ?,
 		    max_queue_messages = ?, monthly_send_limit = ?, retention_hours = ?, enabled = ?,
-		    updated_at = ?
+		    updated_at = ?,
+		    fallback_hosts = ?, probe_interval_seconds = ?, accept_mode = ?,
+		    verify_recipients = ?, mx_hostname = ?, report_to = ?
 		WHERE id = ?`,
 		d.PrimaryHost, d.PrimaryPort, d.PrimaryTLS, d.MaxQueueMessages, d.MonthlySendLimit,
-		d.RetentionHours, boolToInt(d.Enabled), formatTime(time.Now().UTC()), d.ID)
+		d.RetentionHours, boolToInt(d.Enabled), formatTime(time.Now().UTC()),
+		listJSON(d.FallbackHosts), d.ProbeInterval, acceptMode(d.AcceptMode),
+		boolToInt(d.VerifyRecipients), normalizeDomain(d.MXHostname), listJSON(d.ReportTo), d.ID)
 }
 
 func (db *DB) DeleteDomain(ctx context.Context, id int64) error {
@@ -85,7 +94,8 @@ func (db *DB) DeleteDomain(ctx context.Context, id int64) error {
 
 const domainCols = `
 	SELECT id, name, primary_host, primary_port, primary_tls,
-	       max_queue_messages, monthly_send_limit, retention_hours, enabled, created_at, updated_at
+	       max_queue_messages, monthly_send_limit, retention_hours, enabled, created_at, updated_at,
+	       fallback_hosts, probe_interval_seconds, accept_mode, verify_recipients, mx_hostname, report_to
 	FROM domains`
 
 type rowScanner interface {
@@ -108,9 +118,14 @@ func scanDomainRow(row rowScanner) (*Domain, error) {
 		enabled  int
 		created  string
 		updated  string
+		fallback string
+		probe    sql.NullInt64
+		verify   int
+		reportTo string
 	)
 	if err := row.Scan(&d.ID, &d.Name, &d.PrimaryHost, &d.PrimaryPort, &d.PrimaryTLS,
-		&maxQueue, &maxSent, &d.RetentionHours, &enabled, &created, &updated); err != nil {
+		&maxQueue, &maxSent, &d.RetentionHours, &enabled, &created, &updated,
+		&fallback, &probe, &d.AcceptMode, &verify, &d.MXHostname, &reportTo); err != nil {
 		if err == sql.ErrNoRows {
 			return nil, sql.ErrNoRows
 		}
@@ -123,6 +138,13 @@ func scanDomainRow(row rowScanner) (*Domain, error) {
 		d.MonthlySendLimit = &maxSent.Int64
 	}
 	d.Enabled = enabled != 0
+	d.VerifyRecipients = verify != 0
+	if probe.Valid {
+		n := int(probe.Int64)
+		d.ProbeInterval = &n
+	}
+	d.FallbackHosts = parseList(fallback)
+	d.ReportTo = parseList(reportTo)
 	var err error
 	if d.CreatedAt, err = parseTime(created); err != nil {
 		return nil, err
@@ -141,15 +163,16 @@ func (db *DB) RecordProbe(ctx context.Context, domainID int64, ok bool, probeErr
 	defer tx.Rollback()
 
 	var (
-		wasUp       int
-		failures    int
-		success     int
-		neverProbed int
+		wasUp        int
+		failures     int
+		success      int
+		neverProbed  int
+		failingSince sql.NullString
 	)
 	err = tx.QueryRowContext(ctx, `
-		SELECT is_up, consecutive_failures, consecutive_success, last_check IS NULL
+		SELECT is_up, consecutive_failures, consecutive_success, last_check IS NULL, failing_since
 		FROM primary_status WHERE domain_id = ?`, domainID).
-		Scan(&wasUp, &failures, &success, &neverProbed)
+		Scan(&wasUp, &failures, &success, &neverProbed, &failingSince)
 	if err == sql.ErrNoRows {
 		return false, false, ErrNotFound
 	}
@@ -175,8 +198,19 @@ func (db *DB) RecordProbe(ctx context.Context, domainID int64, ok bool, probeErr
 		}
 	}
 
-	set := `is_up = ?, last_check = ?, consecutive_failures = ?, consecutive_success = ?, last_error = ?`
-	args := []any{boolToInt(isUp), formatTime(now), failures, success, truncate(probeErr, 500)}
+	since := now
+	if ok {
+		failingSince = sql.NullString{}
+	} else if failingSince.Valid && failures > 1 {
+		if t, perr := parseTime(failingSince.String); perr == nil {
+			since = t
+		}
+	} else {
+		failingSince = sql.NullString{String: formatTime(now), Valid: true}
+	}
+
+	set := `is_up = ?, last_check = ?, consecutive_failures = ?, consecutive_success = ?, last_error = ?, failing_since = ?`
+	args := []any{boolToInt(isUp), formatTime(now), failures, success, truncate(probeErr, 500), failingSince}
 	if flipped {
 		if isUp {
 			set += `, last_up = ?`
@@ -190,6 +224,16 @@ func (db *DB) RecordProbe(ctx context.Context, domainID int64, ok bool, probeErr
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE primary_status SET `+set+` WHERE domain_id = ?`, args...); err != nil {
 		return false, false, fmt.Errorf("store: update probe state: %w", err)
+	}
+	if flipped {
+		if isUp {
+			err = closeOutage(ctx, tx, domainID, now)
+		} else {
+			err = openOutage(ctx, tx, domainID, since, probeErr)
+		}
+		if err != nil {
+			return false, false, err
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return false, false, err
@@ -229,30 +273,34 @@ func (db *DB) PrimaryStatusFor(ctx context.Context, domainID int64) (*PrimarySta
 }
 
 const (
-	EventMailReceived     = "mail_received"
-	EventMailDelivered    = "mail_delivered"
-	EventMailDeferred     = "mail_deferred"
-	EventMailFailed       = "mail_failed"
-	EventMailExpired      = "mail_expired"
-	EventMailRejected     = "mail_rejected"
-	EventMailQuarantined  = "mail_quarantined"
-	EventPrimaryUp        = "primary_up"
-	EventPrimaryDown      = "primary_down"
-	EventQueueFull        = "queue_full"
-	EventAdminRead        = "admin_read_message"
-	EventAdminDelete      = "admin_delete_message"
-	EventAdminRetry       = "admin_retry_message"
-	EventLogin            = "login"
-	EventLoginFailed      = "login_failed"
-	EventStartup          = "startup"
-	EventMaintenanceDrain = "maintenance_drain"
-	EventSendLimitReached = "send_limit_reached"
-	EventSESVerified      = "ses_identity_verified"
-	EventSESFailed        = "ses_identity_failed"
-	EventSESDeleted       = "ses_identity_deleted"
-	EventSendingWarning   = "sending_reputation_warning"
-	EventSendingSuspended = "sending_suspended"
-	EventSendingResumed   = "sending_resumed"
+	EventMailReceived         = "mail_received"
+	EventMailDelivered        = "mail_delivered"
+	EventMailDeferred         = "mail_deferred"
+	EventMailFailed           = "mail_failed"
+	EventMailExpired          = "mail_expired"
+	EventMailRejected         = "mail_rejected"
+	EventMailQuarantined      = "mail_quarantined"
+	EventPrimaryUp            = "primary_up"
+	EventPrimaryDown          = "primary_down"
+	EventQueueFull            = "queue_full"
+	EventAdminRead            = "admin_read_message"
+	EventAdminDelete          = "admin_delete_message"
+	EventAdminRetry           = "admin_retry_message"
+	EventLogin                = "login"
+	EventLoginFailed          = "login_failed"
+	EventStartup              = "startup"
+	EventMaintenanceDrain     = "maintenance_drain"
+	EventSendLimitReached     = "send_limit_reached"
+	EventSESVerified          = "ses_identity_verified"
+	EventSESFailed            = "ses_identity_failed"
+	EventSESDeleted           = "ses_identity_deleted"
+	EventSendingWarning       = "sending_reputation_warning"
+	EventSendingSuspended     = "sending_suspended"
+	EventSendingResumed       = "sending_resumed"
+	EventOutageReport         = "outage_report"
+	EventBulkAction           = "admin_bulk_action"
+	EventRecipientsSynced     = "recipients_synced"
+	EventRecipientsSyncFailed = "recipients_sync_failed"
 )
 
 type Event struct {
@@ -380,6 +428,35 @@ func normalizeDomain(s string) string {
 	return strings.ToLower(strings.TrimSpace(strings.TrimSuffix(s, ".")))
 }
 
+func listJSON(list []string) string {
+	clean := make([]string, 0, len(list))
+	for _, v := range list {
+		if v = strings.TrimSpace(v); v != "" {
+			clean = append(clean, v)
+		}
+	}
+	raw, err := json.Marshal(clean)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
+}
+
+func parseList(raw string) []string {
+	var out []string
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil
+	}
+	return out
+}
+
+func acceptMode(m string) string {
+	if m == AcceptOutage {
+		return AcceptOutage
+	}
+	return AcceptAlways
+}
+
 func boolToInt(b bool) int {
 	if b {
 		return 1
@@ -406,6 +483,18 @@ const (
 	EventWebhookUpdated = "webhook_updated"
 	EventWebhookDeleted = "webhook_deleted"
 	EventClusterSynced  = "cluster_config_synced"
+
+	EventDomainFlushed      = "domain_flushed"
+	EventReplicasTakenOver  = "replicas_taken_over"
+	EventMailHandedOver     = "mail_handed_over"
+	EventEmergencyAccess    = "emergency_access"
+	EventEmergencyLinkMade  = "emergency_link_created"
+	EventEmergencyLinkGone  = "emergency_link_revoked"
+	EventEmergencyAccessSet = "emergency_access_set"
+	EventStatusPageSet      = "status_page_set"
+	EventStatusPageDeleted  = "status_page_deleted"
+	EventFlushTokenCreated  = "flush_token_created"
+	EventFlushTokenDeleted  = "flush_token_deleted"
 )
 
 type EventCategory struct {
@@ -424,6 +513,8 @@ func EventCatalogue() []EventCategory {
 			EventPrimaryUp, EventPrimaryDown, EventQueueFull, EventStartup,
 			EventSESVerified, EventSESFailed,
 			EventSendingWarning, EventSendingSuspended,
+			EventOutageReport, EventRecipientsSynced, EventRecipientsSyncFailed,
+			EventReplicasTakenOver, EventMailHandedOver, EventDomainFlushed,
 		}},
 		{Name: "admin", Types: []string{
 			EventLogin, EventLoginFailed, EventAdminRead, EventAdminDelete,
@@ -433,7 +524,10 @@ func EventCatalogue() []EventCategory {
 			EventRouteCreated, EventRouteDeleted, EventConfigImported,
 			EventTokenCreated, EventTokenDeleted, EventWebhookCreated,
 			EventWebhookUpdated, EventWebhookDeleted, EventClusterSynced,
-			EventSESDeleted, EventSendingResumed,
+			EventSESDeleted, EventSendingResumed, EventBulkAction,
+			EventEmergencyAccess, EventEmergencyLinkMade, EventEmergencyLinkGone,
+			EventEmergencyAccessSet, EventStatusPageSet, EventStatusPageDeleted,
+			EventFlushTokenCreated, EventFlushTokenDeleted,
 		}},
 	}
 }

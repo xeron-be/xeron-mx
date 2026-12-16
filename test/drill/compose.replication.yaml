@@ -1,0 +1,57 @@
+name: xeronmx-replication
+
+x-node: &node
+  image: ${IMAGE_REGISTRY:-docker.io/library}/debian:trixie-slim
+  command: ["/usr/local/bin/xeronmx", "-config", "/etc/xeronmx/xeronmx.yaml"]
+  environment: &env
+    XERONMX_CLUSTER_ENABLED: "true"
+    XERONMX_CLUSTER_SECRET: replication-drill-shared-secret
+    XERONMX_CLUSTER_PEERS: http://node-a:8080,http://node-b:8080
+    XERONMX_CLUSTER_PRIMARY_NODE_ID: node-a
+    XERONMX_CLUSTER_INTERVAL: 2s
+    XERONMX_CLUSTER_REPLICATION_ENABLED: "true"
+    XERONMX_CLUSTER_REPLICATION_TAKEOVER_AFTER: 20s
+    XERONMX_CLUSTER_REPLICATION_TIMEOUT: 10s
+
+services:
+  mailhost:
+    build:
+      context: .
+      dockerfile: Dockerfile.mailhost
+      args:
+        IMAGE_REGISTRY: ${IMAGE_REGISTRY:-docker.io/library}
+    hostname: mailhost.example.test
+
+  node-a:
+    <<: *node
+    hostname: node-a
+    environment:
+      <<: *env
+      XERONMX_CLUSTER_NODE_ID: node-a
+      XERONMX_CLUSTER_ADVERTISE_URL: http://node-a:8080
+    volumes:
+      - ${XERONMX_BINARY:-../../bin/xeronmx}:/usr/local/bin/xeronmx:ro
+      - ./drill.yaml:/etc/xeronmx/xeronmx.yaml:ro
+      - spool-a:/var/lib/xeronmx
+    ports:
+      - "127.0.0.1:2601:25"
+      - "127.0.0.1:8601:8080"
+
+  node-b:
+    <<: *node
+    hostname: node-b
+    environment:
+      <<: *env
+      XERONMX_CLUSTER_NODE_ID: node-b
+      XERONMX_CLUSTER_ADVERTISE_URL: http://node-b:8080
+    volumes:
+      - ${XERONMX_BINARY:-../../bin/xeronmx}:/usr/local/bin/xeronmx:ro
+      - ./drill.yaml:/etc/xeronmx/xeronmx.yaml:ro
+      - spool-b:/var/lib/xeronmx
+    ports:
+      - "127.0.0.1:2602:25"
+      - "127.0.0.1:8602:8080"
+
+volumes:
+  spool-a:
+  spool-b:

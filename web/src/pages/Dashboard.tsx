@@ -4,6 +4,11 @@ import { Alert, Card, Empty, PageHead, Pill, Stat } from "../components/ui";
 import { useAsync } from "../useAsync";
 import { useT } from "../i18n";
 
+export function queueBreakdown(s: Status): { stuck: number; inQuarantine: number } {
+    const inQuarantine = s.queue.pending_quarantined ?? 0;
+    return { stuck: Math.max(0, s.queue.pending - inQuarantine), inQuarantine };
+}
+
 export function Dashboard({ refreshKey }: { refreshKey: number }) {
     const t = useT();
     const status = useAsync<Status>(api.status, [refreshKey]);
@@ -14,6 +19,7 @@ export function Dashboard({ refreshKey }: { refreshKey: number }) {
 
     const s = status.data;
     const down = s.domains.filter((d) => d.enabled && !d.is_up);
+    const { stuck, inQuarantine } = queueBreakdown(s);
 
     return (
         <>
@@ -56,10 +62,15 @@ export function Dashboard({ refreshKey }: { refreshKey: number }) {
                     })}
                 </Alert>
             )}
-            {down.length === 0 && s.queue.pending > 0 && (
+            {down.length === 0 && stuck > 0 && (
                 <Alert tone="warn">
-                    <strong>{t("dash.stuckTitle", { n: s.queue.pending })}</strong>{" "}
+                    <strong>{t("dash.stuckTitle", { n: stuck })}</strong>{" "}
                     {t("dash.stuckBody")}
+                </Alert>
+            )}
+            {inQuarantine > 0 && (
+                <Alert tone="warn">
+                    {t("dash.quarantineNote", { n: inQuarantine })}
                 </Alert>
             )}
 

@@ -1,12 +1,3 @@
-{{/*
-The configuration is assembled as a dictionary and serialised once, rather than
-written out line by line.
-
-That is what makes `extraConfig` a deep merge instead of an append. Concatenating
-it would emit a second top-level `smtp:` key the moment anyone set
-`extraConfig.smtp.*`, and the daemon's YAML parser rejects duplicate keys — so
-the pod would refuse to start, on a value that looks perfectly reasonable.
-*/}}
 {{- $cfg := dict
   "data_dir" "/var/lib/xeronmx"
   "smtp" (dict
@@ -18,6 +9,7 @@ the pod would refuse to start, on a value that looks perfectly reasonable.
     "proxy_protocol_trusted" (default (list) .Values.smtp.proxyProtocolTrusted))
   "http" (dict
     "addr" (printf ":%d" (int .Values.ui.containerPort))
+    "require_admin_2fa" (default false .Values.ui.requireAdmin2FA)
     "acme" (dict "enabled" .Values.acme.enabled))
   "queue" (dict
     "max_messages" (int64 .Values.queue.maxMessages)
@@ -29,6 +21,7 @@ the pod would refuse to start, on a value that looks perfectly reasonable.
     "allow_private_destinations" (default false .Values.queue.allowPrivateDestinations))
   "health" (dict
     "interval" .Values.health.interval
+    "idle_interval" (default "2m" .Values.health.idleInterval)
     "failure_threshold" (int .Values.health.failureThreshold)
     "success_threshold" (int .Values.health.successThreshold))
   "metrics" (dict "enabled" .Values.metrics.enabled)
@@ -49,6 +42,7 @@ the pod would refuse to start, on a value that looks perfectly reasonable.
   "oidc" (dict "enabled" .Values.oidc.enabled)
   "cluster" (dict "enabled" .Values.cluster.enabled)
   "maintenance" (dict "drain" (default false (and .Values.maintenance .Values.maintenance.drain)))
+  "arc" (dict "domain" (default "" (and .Values.arc .Values.arc.domain)))
   "log" (dict "level" .Values.log.level "format" .Values.log.format)
 -}}
 
@@ -59,6 +53,14 @@ the pod would refuse to start, on a value that looks perfectly reasonable.
 
 {{- if .Values.ui.baseURL -}}
 {{- $_ := set (get $cfg "http") "base_url" .Values.ui.baseURL -}}
+{{- else if and .Values.ui.ingress.enabled .Values.ui.ingress.host -}}
+{{- $_ := set (get $cfg "http") "base_url" (printf "%s://%s" (ternary "https" "http" .Values.ui.ingress.tls.enabled) .Values.ui.ingress.host) -}}
+{{- end -}}
+
+{{- if .Values.ui.trustedProxies -}}
+{{- $_ := set (get $cfg "http") "trusted_proxies" .Values.ui.trustedProxies -}}
+{{- else if and .Values.ui.ingress.enabled (eq .Values.ui.service.type "ClusterIP") -}}
+{{- $_ := set (get $cfg "http") "trusted_proxies" (list "10.0.0.0/8" "172.16.0.0/12" "192.168.0.0/16" "100.64.0.0/10" "fc00::/7") -}}
 {{- end -}}
 
 {{- if .Values.acme.enabled -}}
@@ -131,15 +133,15 @@ the pod would refuse to start, on a value that looks perfectly reasonable.
 {{- $_ := set $o "allowed_domains" .Values.oidc.allowedDomains -}}
 {{- end -}}
 
-{{/*
-node_id, advertise_url, peers and primary_node_id are deliberately absent: they
-differ per replica and a ConfigMap is shared by all of them, so the StatefulSet
-supplies those four through the environment.
-*/}}
 {{- if .Values.cluster.enabled -}}
 {{- $c := get $cfg "cluster" -}}
 {{- $_ := set $c "interval" .Values.cluster.interval -}}
 {{- $_ := set $c "sync_config" .Values.cluster.syncConfig -}}
+{{- with .Values.cluster.replication -}}
+{{- if .enabled -}}
+{{- $_ := set $c "replication" (dict "enabled" true "required" (default false .required) "takeover_after" (default "30m" .takeoverAfter) "timeout" (default "30s" .timeout)) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- with .Values.extraConfig -}}

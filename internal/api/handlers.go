@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/xeron-be/xeron-mx/internal/acme"
 	"github.com/xeron-be/xeron-mx/internal/auth"
 	"github.com/xeron-be/xeron-mx/internal/dkim"
 	"github.com/xeron-be/xeron-mx/internal/dmarc"
@@ -109,9 +111,10 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 }
 
 type loginRequest struct {
-	Email    string `json:"email"`
-	Password string `json:"password"`
-	Code     string `json:"code"`
+	Email    string        `json:"email"`
+	Password string        `json:"password"`
+	Code     string        `json:"code"`
+	WebAuthn *assertionReq `json:"webauthn"`
 }
 
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
@@ -163,15 +166,46 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if user.TOTPEnabled {
-		if strings.TrimSpace(req.Code) == "" {
-			s.fail(w, r, http.StatusUnauthorized, ErrTOTPRequired)
+	keys, err := s.db.WebAuthnCredentialsFor(r.Context(), user.ID)
+	if err != nil {
+		s.log.Error("login: security key lookup failed", "error", err)
+		s.fail(w, r, http.StatusInternalServerError, ErrInternal)
+		return
+	}
+	factor := ""
+	switch {
+	case req.WebAuthn != nil && len(keys) > 0:
+		if !s.verifyLoginAssertion(r, user, keys, req.WebAuthn) {
+			s.loginFailed(w, r, req.Email, ip, "wrong_security_key")
 			return
 		}
+		factor = "webauthn"
+	case user.TOTPEnabled && strings.TrimSpace(req.Code) != "":
 		if !s.secondFactorValid(r.Context(), r, user, req.Code) {
 			s.loginFailed(w, r, req.Email, ip, "wrong_code")
 			return
 		}
+		factor = "recovery_code"
+		if totp.LooksLikeCode(req.Code) {
+			factor = "totp"
+		}
+	case len(keys) > 0:
+		options, err := s.webauthnChallenge(r, user, keys)
+		if err != nil {
+			s.fail(w, r, http.StatusServiceUnavailable, ErrWebAuthnUnavailable)
+			return
+		}
+		methods := []string{"webauthn"}
+		if user.TOTPEnabled {
+			methods = append(methods, "totp")
+		}
+		s.ok(w, http.StatusUnauthorized, map[string]any{
+			"error": ErrSecondFactorRequired, "methods": methods, "webauthn": options,
+		})
+		return
+	case user.TOTPEnabled:
+		s.fail(w, r, http.StatusUnauthorized, ErrTOTPRequired)
+		return
 	}
 
 	if err := s.startSession(w, r, user.ID); err != nil {
@@ -184,11 +218,8 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	s.db.TouchLogin(r.Context(), user.ID)
 	login := map[string]any{"ip": ip, "by": user.Email}
-	if user.TOTPEnabled {
-		login["second_factor"] = "recovery_code"
-		if totp.LooksLikeCode(req.Code) {
-			login["second_factor"] = "totp"
-		}
+	if factor != "" {
+		login["second_factor"] = factor
 	}
 	s.audit(r.Context(), r, &store.Event{Type: store.EventLogin, UserID: &user.ID, Data: login})
 	s.log.Info("login", "email", user.Email, "ip", ip)
@@ -242,6 +273,11 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 		"has_password":   u.HasPassword(),
 		"totp_enabled":   u.TOTPEnabled,
 	}
+	if n, err := s.db.CountWebAuthnCredentials(r.Context(), u.ID); err == nil {
+		body["webauthn_credentials"] = n
+	}
+	body["second_factor_setup_required"] = s.cfg.RequireAdmin2FA && tokenFrom(r) == nil &&
+		u.Role == store.RoleAdmin && s.secondFactorMissing(r.Context(), u)
 	if u.TOTPEnabled {
 		if left, err := s.db.RecoveryCodesLeft(r.Context(), u.ID); err == nil {
 			body["recovery_codes_left"] = left
@@ -339,12 +375,13 @@ func (s *Server) handleStatus(w http.ResponseWriter, r *http.Request) {
 		"commit":   version.Commit,
 		"draining": isDraining,
 		"queue": map[string]any{
-			"pending":       stats.Pending,
-			"pending_bytes": stats.PendingBytes,
-			"total":         stats.Total,
-			"max_messages":  s.queue.MaxMessages,
-			"max_bytes":     s.queue.MaxBytes,
-			"retention":     s.queue.Retention.String(),
+			"pending":             stats.Pending,
+			"pending_bytes":       stats.PendingBytes,
+			"pending_quarantined": stats.PendingQuarantined,
+			"total":               stats.Total,
+			"max_messages":        s.queue.MaxMessages,
+			"max_bytes":           s.queue.MaxBytes,
+			"retention":           s.queue.Retention.String(),
 		},
 		"domains":             out,
 		"all_primaries_up":    allUp,
@@ -443,6 +480,13 @@ type domainRequest struct {
 	MonthlySendLimit *int64 `json:"monthly_send_limit"`
 	RetentionHours   int    `json:"retention_hours"`
 	Enabled          *bool  `json:"enabled"`
+
+	FallbackHosts    *[]string `json:"fallback_hosts"`
+	ProbeInterval    *int      `json:"probe_interval_seconds"`
+	AcceptMode       string    `json:"accept_mode"`
+	VerifyRecipients *bool     `json:"verify_recipients"`
+	MXHostname       *string   `json:"mx_hostname"`
+	ReportTo         *[]string `json:"report_to"`
 }
 
 func (s *Server) handleListDomains(w http.ResponseWriter, r *http.Request) {
@@ -498,6 +542,9 @@ func (s *Server) handleCreateDomain(w http.ResponseWriter, r *http.Request) {
 	if s.ses != nil {
 		s.ses.Trigger()
 	}
+	if d.MXHostname != "" {
+		s.refreshCertificates()
+	}
 
 	s.log.Info("domain added", "name", d.Name, "primary", d.PrimaryHost)
 	s.audit(r.Context(), r, &store.Event{
@@ -527,6 +574,15 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 		s.log.Error("update domain failed", "error", err)
 		s.fail(w, r, http.StatusInternalServerError, ErrDomainUpdateFailed)
 		return
+	}
+	if d.MXHostname != existing.MXHostname || d.Enabled != existing.Enabled {
+		s.refreshCertificates()
+	}
+	if d.PrimaryHost != existing.PrimaryHost || d.PrimaryPort != existing.PrimaryPort ||
+		strings.Join(d.FallbackHosts, ",") != strings.Join(existing.FallbackHosts, ",") {
+		if err := s.db.ClearRecipientChecks(r.Context(), d.ID); err != nil {
+			s.log.Warn("recipient checks of the old primary not cleared", "domain", d.Name, "error", err)
+		}
 	}
 	s.ok(w, http.StatusOK, s.domainJSON(r.Context(), s.reloadDomain(r.Context(), d)))
 }
@@ -640,10 +696,7 @@ func (s *Server) handleDomainDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	mxHost := s.smtp.Hostname
-	if mxHost == "" {
-		mxHost = "mx2." + d.Name
-	}
+	mxHost := s.mxNameFor(d)
 
 	records := []map[string]string{
 		{
@@ -653,12 +706,21 @@ func (s *Server) handleDomainDNS(w http.ResponseWriter, r *http.Request) {
 			"priority": "20",
 			"note":     "Higher number than your primary MX, so senders only fall back here when the primary does not answer.",
 		},
-		{
+	}
+	if d.MXHostname != "" && s.smtp.Hostname != "" && !strings.EqualFold(d.MXHostname, s.smtp.Hostname) {
+		records = append(records, map[string]string{
+			"type":  "CNAME",
+			"name":  mxHost + ".",
+			"value": strings.TrimSuffix(s.smtp.Hostname, ".") + ".",
+			"note":  "Your own name for this backup MX. An A record with this server's address works too.",
+		})
+	} else {
+		records = append(records, map[string]string{
 			"type":  "A",
 			"name":  mxHost + ".",
 			"value": "<this server's public IPv4>",
 			"note":  "Must point at the machine running XeronMX.",
-		},
+		})
 	}
 
 	if k, err := s.db.DKIMKeyFor(r.Context(), d.ID); err == nil && k != nil {
@@ -682,11 +744,24 @@ func (s *Server) handleDomainDNS(w http.ResponseWriter, r *http.Request) {
 		"checklist": []string{
 			"The primary MX record for " + d.Name + " keeps a lower priority number than 20.",
 			"Port 25 is reachable from the internet on this machine (many providers block it by default and will unblock on request).",
-			"The reverse DNS (PTR) of this server's IP resolves to " + mxHost + ", or strict senders will refuse to talk to it.",
-			"smtp.hostname in the configuration is set to " + mxHost + ".",
+			"The reverse DNS (PTR) of this server's IP resolves to " + s.nodeHostname(mxHost) + ", or strict senders will refuse to talk to it.",
+			"smtp.hostname in the configuration is set to " + s.nodeHostname(mxHost) + ".",
 			"A DMARC TXT record is published at _dmarc." + d.Name + " to guarantee deliverability on Gmail and Outlook.",
 		},
 	})
+}
+
+func (s *Server) refreshCertificates() {
+	if r, ok := s.certs.(interface{ RefreshExtra() }); ok {
+		r.RefreshExtra()
+	}
+}
+
+func (s *Server) nodeHostname(fallback string) string {
+	if s.smtp.Hostname != "" {
+		return s.smtp.Hostname
+	}
+	return fallback
 }
 
 func (s *Server) lookupDomain(w http.ResponseWriter, r *http.Request) (*store.Domain, bool) {
@@ -726,6 +801,9 @@ func (s *Server) domainFromRequest(req *domainRequest, existing *store.Domain) (
 			PrimaryTLS: existing.PrimaryTLS, MaxQueueMessages: existing.MaxQueueMessages,
 			MonthlySendLimit: existing.MonthlySendLimit,
 			RetentionHours:   existing.RetentionHours, Enabled: existing.Enabled,
+			FallbackHosts: existing.FallbackHosts, ProbeInterval: existing.ProbeInterval,
+			AcceptMode: existing.AcceptMode, VerifyRecipients: existing.VerifyRecipients,
+			MXHostname: existing.MXHostname, ReportTo: existing.ReportTo,
 		}
 	}
 
@@ -783,7 +861,111 @@ func (s *Server) domainFromRequest(req *domainRequest, existing *store.Domain) (
 	if strings.EqualFold(d.PrimaryHost, s.smtp.Hostname) && s.smtp.Hostname != "" {
 		return nil, ErrDomainLoop
 	}
+	if code := s.applyDomainExtras(req, d); code != "" {
+		return nil, code
+	}
 	return d, ""
+}
+
+const (
+	maxFallbackHosts = 5
+	maxReportTo      = 10
+	minProbeInterval = 10
+	maxProbeInterval = 86400
+)
+
+func (s *Server) applyDomainExtras(req *domainRequest, d *store.Domain) string {
+	if req.FallbackHosts != nil {
+		var hosts []string
+		for _, h := range *req.FallbackHosts {
+			if h = strings.TrimSpace(h); h != "" {
+				hosts = append(hosts, h)
+			}
+		}
+		d.FallbackHosts = hosts
+	}
+	if len(d.FallbackHosts) > maxFallbackHosts {
+		return ErrInvalidFallbackHosts
+	}
+	for _, h := range d.FallbackHosts {
+		host, _ := smtpclient.SplitFallback(h, d.PrimaryPort)
+		if !validHostname(host) && net.ParseIP(host) == nil {
+			return ErrInvalidFallbackHosts
+		}
+		if s.smtp.Hostname != "" && strings.EqualFold(host, s.smtp.Hostname) {
+			return ErrDomainLoop
+		}
+	}
+
+	if req.ProbeInterval != nil {
+		d.ProbeInterval = req.ProbeInterval
+		if *req.ProbeInterval == 0 {
+			d.ProbeInterval = nil
+		}
+	}
+	if p := d.ProbeInterval; p != nil && (*p < minProbeInterval || *p > maxProbeInterval) {
+		return ErrInvalidProbeInterval
+	}
+
+	if req.AcceptMode != "" {
+		d.AcceptMode = req.AcceptMode
+	}
+	if d.AcceptMode == "" {
+		d.AcceptMode = store.AcceptAlways
+	}
+	if d.AcceptMode != store.AcceptAlways && d.AcceptMode != store.AcceptOutage {
+		return ErrInvalidAcceptMode
+	}
+
+	if req.VerifyRecipients != nil {
+		d.VerifyRecipients = *req.VerifyRecipients
+	}
+
+	if req.MXHostname != nil {
+		d.MXHostname = strings.ToLower(strings.TrimSuffix(strings.TrimSpace(*req.MXHostname), "."))
+	}
+	if d.MXHostname != "" {
+		if !validHostname(d.MXHostname) || !strings.Contains(d.MXHostname, ".") ||
+			strings.EqualFold(d.MXHostname, d.PrimaryHost) {
+			return ErrInvalidMXHostname
+		}
+	}
+
+	if req.ReportTo != nil {
+		var list []string
+		for _, a := range *req.ReportTo {
+			if a = strings.TrimSpace(a); a != "" {
+				list = append(list, a)
+			}
+		}
+		d.ReportTo = list
+	}
+	if len(d.ReportTo) > maxReportTo {
+		return ErrInvalidReportTo
+	}
+	for _, a := range d.ReportTo {
+		if !isEmail(a) {
+			return ErrInvalidReportTo
+		}
+	}
+	return ""
+}
+
+func validHostname(h string) bool {
+	if h == "" || len(h) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(strings.TrimSuffix(h, "."), ".") {
+		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+			return false
+		}
+		for _, r := range label {
+			if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func (s *Server) domainJSON(ctx context.Context, d *store.Domain) map[string]any {
@@ -794,6 +976,17 @@ func (s *Server) domainJSON(ctx context.Context, d *store.Domain) map[string]any
 		"max_queue_messages": d.MaxQueueMessages,
 		"monthly_send_limit": d.MonthlySendLimit,
 		"enabled":            d.Enabled, "created_at": d.CreatedAt,
+		"fallback_hosts":         nonNil(d.FallbackHosts),
+		"probe_interval_seconds": d.ProbeInterval,
+		"accept_mode":            d.AcceptMode,
+		"verify_recipients":      d.VerifyRecipients,
+		"mx_hostname":            d.MXHostname,
+		"report_to":              nonNil(d.ReportTo),
+	}
+	if a, err := s.db.AvailabilityFor(ctx, d.ID, 30*24*time.Hour, time.Now().UTC()); err == nil {
+		out["availability_30d"] = map[string]any{
+			"percent": a.Percent, "outages": a.Outages, "downtime_seconds": int64(a.Downtime.Seconds()),
+		}
 	}
 	if n, err := s.db.SentThisMonth(ctx, d.ID, time.Now()); err == nil {
 		out["sent_this_month"] = n
@@ -811,8 +1004,20 @@ func (s *Server) domainJSON(ctx context.Context, d *store.Domain) map[string]any
 	if list, err := s.db.DomainRecipients(ctx, d.ID); err == nil {
 		out["recipients_count"] = len(list)
 	}
+	if valid, invalid, err := s.db.CountRecipientChecks(ctx, d.ID); err == nil {
+		out["recipient_checks"] = map[string]int64{"valid": valid, "invalid": invalid}
+	}
 	if s.outbound.Enabled {
 		out["sending_level"] = s.sendingLevel(ctx, d)
+	}
+	if d.MXHostname != "" {
+		if src, ok := s.certs.(interface{ ExtraStates() []acme.ExtraState }); ok {
+			for _, st := range src.ExtraStates() {
+				if st.Name == d.MXHostname {
+					out["mx_certificate"] = st
+				}
+			}
+		}
 	}
 	if s.ses != nil {
 		out["ses_status"] = sesUnknown
@@ -823,22 +1028,11 @@ func (s *Server) domainJSON(ctx context.Context, d *store.Domain) map[string]any
 	return out
 }
 
-func (s *Server) handleListQueue(w http.ResponseWriter, r *http.Request) {
+func (s *Server) queueFilter(r *http.Request, f store.ListFilter) (store.ListFilter, bool, error) {
 	u := userFrom(r)
 	allowedIDs, err := s.allowedDomainIDsForUser(r.Context(), u)
 	if err != nil {
-		s.fail(w, r, http.StatusInternalServerError, ErrInternal)
-		return
-	}
-
-	f := store.ListFilter{
-		Status:    store.Status(r.URL.Query().Get("status")),
-		Direction: store.Direction(r.URL.Query().Get("direction")),
-		Limit:     queryInt(r, "limit", 100),
-		Offset:    queryInt(r, "offset", 0),
-	}
-	if id := queryInt(r, "domain_id", 0); id > 0 {
-		f.DomainID = int64(id)
+		return f, false, err
 	}
 	if allowedIDs != nil {
 		if f.DomainID > 0 {
@@ -850,21 +1044,54 @@ func (s *Server) handleListQueue(w http.ResponseWriter, r *http.Request) {
 				}
 			}
 			if !found {
-				s.ok(w, http.StatusOK, map[string]any{"messages": []any{}, "count": 0})
-				return
+				return f, false, nil
 			}
 		} else {
 			f.DomainIDs = allowedIDs
 		}
 	}
-	switch r.URL.Query().Get("quarantined") {
+	return f, true, nil
+}
+
+func quarantineFilter(v string) int {
+	switch v {
 	case "true":
-		f.Quarantined = 1
+		return 1
 	case "false":
-		f.Quarantined = -1
+		return -1
+	}
+	return 0
+}
+
+func (s *Server) handleListQueue(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.ListFilter{
+		Status:      store.Status(q.Get("status")),
+		Direction:   store.Direction(q.Get("direction")),
+		Limit:       queryInt(r, "limit", 100),
+		Offset:      queryInt(r, "offset", 0),
+		Search:      q.Get("q"),
+		Quarantined: quarantineFilter(q.Get("quarantined")),
+	}
+	if id := queryInt(r, "domain_id", 0); id > 0 {
+		f.DomainID = int64(id)
+	}
+	f, visible, err := s.queueFilter(r, f)
+	if err != nil {
+		s.fail(w, r, http.StatusInternalServerError, ErrInternal)
+		return
+	}
+	if !visible {
+		s.ok(w, http.StatusOK, map[string]any{"messages": []any{}, "count": 0, "total": 0})
+		return
 	}
 
 	msgs, err := s.db.ListMessages(r.Context(), f)
+	if err != nil {
+		s.fail(w, r, http.StatusInternalServerError, ErrQueueListFailed)
+		return
+	}
+	total, err := s.db.CountMessages(r.Context(), f)
 	if err != nil {
 		s.fail(w, r, http.StatusInternalServerError, ErrQueueListFailed)
 		return
@@ -873,7 +1100,7 @@ func (s *Server) handleListQueue(w http.ResponseWriter, r *http.Request) {
 	for _, m := range msgs {
 		out = append(out, messageJSON(m))
 	}
-	s.ok(w, http.StatusOK, map[string]any{"messages": out, "count": len(out)})
+	s.ok(w, http.StatusOK, map[string]any{"messages": out, "count": len(out), "total": total})
 }
 
 func (s *Server) handleGetMessage(w http.ResponseWriter, r *http.Request) {
@@ -991,6 +1218,13 @@ func (s *Server) lookupMessage(w http.ResponseWriter, r *http.Request) (*store.M
 		}
 	}
 	return m, true
+}
+
+func nonNil(list []string) []string {
+	if list == nil {
+		return []string{}
+	}
+	return list
 }
 
 func messageJSON(m *store.Message) map[string]any {

@@ -38,8 +38,17 @@ Added to the scope during development, and shipped in v1.0:
 - Roles (`admin`, `operator`, `viewer`) with optional per-domain scoping, and
   API tokens
 - Spool disk guard and a maintenance drain mode
+- Adaptive health probes, outage history with availability and outage reports
+- Several primaries per domain, an "accept only during an outage" mode, and
+  recipient verification with the primary or a list synced from the mail server
+- MTA-STS and DANE for direct delivery, an MTA-STS/TLS-RPT check, a node-wide
+  ARC key, white-label MX names, and security keys (WebAuthn) as a second factor
 - Several independent nodes reporting to one another, with configuration drift
-  detection (the queue itself is not replicated)
+  detection, and optional replication of held mail to a second node, which
+  delivers it if the first stays silent
+- A flush endpoint and per-domain flush URL (in place of SMTP ETRN), a public
+  status page per domain, per-domain usage figures for billing, and opt-in
+  emergency read links for mail held during an outage
 - A companion CLI (`xeronmxctl`) and a Helm chart
 
 ### 2.2 Out of scope (for v1.x at least)
@@ -53,8 +62,10 @@ Added to the scope during development, and shipped in v1.0:
 - Outbound IP reputation management (warm-up, feedback loops, IP pools)
 - Heavyweight multi-tenancy. Domain-scoped roles let one operator delegate some
   domains to someone else, but there is no tenant isolation, self-service
-  sign-up or billing: one deployment is still run by one organisation
-- Queue replication between nodes
+  sign-up or invoicing (usage per domain can be exported for it): one
+  deployment is still run by one organisation
+- Synchronous multi-node consensus: replication keeps one copy on one other
+  node, and a takeover after a long silence may deliver a message twice
 
 ## 3. User flow
 
@@ -168,7 +179,11 @@ First boot opens a web wizard at `http://<host>:8080`:
 > per-user `allowed_domains` (v6), the authentication results of each
 > message and the per-domain lists of known recipients (v7), the Amazon SES
 > identity of each domain (v11), and each domain's sending counters, SES
-> feedback and suspension (v12). Secrets in those tables (private keys, relay passwords, signing secrets)
+> feedback and suspension (v12), and the outage history, recipient callout
+> cache and sources, security keys, the node ARC key and the per-domain
+> fallback primaries, accept mode, MX name and report addresses (v13), and the
+> replicas held for other nodes, daily usage per domain, status pages, flush
+> tokens and emergency links (v14). Secrets in those tables (private keys, relay passwords, signing secrets)
 > are sealed with the same
 > master key the spool uses, so reading the database alone yields nothing usable.
 
@@ -248,6 +263,10 @@ POST   /api/v1/setup                  → create it (refused once one exists)
 POST   /api/v1/auth/login             → start a session
 POST   /api/v1/auth/logout            → end it
 GET    /api/v1/auth/me                → the signed-in account and its role
+GET    /api/v1/auth/webauthn          → the account's security keys
+POST   /api/v1/auth/webauthn/register/begin  → options to register one (password required)
+POST   /api/v1/auth/webauthn/register/finish → store it
+DELETE /api/v1/auth/webauthn/:id      → remove one (password required)
 GET    /api/v1/auth/oidc/login        → begin single sign-on (302 to the provider)
 GET    /api/v1/auth/oidc/callback     → finish it, and start a session
 
@@ -280,9 +299,30 @@ POST   /api/v1/domains/:id/sending/suspend → stop the domain's submissions by 
 POST   /api/v1/domains/:id/sending/resume  → lift a suspension (the count restarts)  [admin]
 GET    /api/v1/domains/:id/dmarc      → DMARC guidance for the domain
 POST   /api/v1/domains/:id/dmarc/check → query the live record over DoH
+GET    /api/v1/domains/:id/outages    → availability over ?days= (30) and each outage with the mail it held
+GET    /api/v1/domains/:id/mta-sts    → MTA-STS and TLS-RPT check, and a suggested policy
+DELETE /api/v1/domains/:id/recipient-checks → forget the answers cached from recipient callouts [operator]
+GET    /api/v1/domains/:id/recipient-source → where the known recipients are synced from
+PUT    /api/v1/domains/:id/recipient-source → set it (mailcow, posteio, stalwart, url) [admin]
+DELETE /api/v1/domains/:id/recipient-source → stop syncing (the list stays)    [admin]
+POST   /api/v1/domains/:id/recipient-source/sync → sync now                    [admin]
+POST   /api/v1/domains/:id/flush      → probe the primary now and, if up, deliver its held mail at once [operator]
+GET    /api/v1/domains/:id/flush-token → whether a flush URL exists, its prefix and last use
+POST   /api/v1/domains/:id/flush-token → create or replace it (the URL is shown exactly once) [admin]
+DELETE /api/v1/domains/:id/flush-token → remove it                             [admin]
+GET    /api/v1/domains/:id/status-page → its public status page, if published
+PUT    /api/v1/domains/:id/status-page → publish or change it (title, show_counts, new_link) [admin]
+DELETE /api/v1/domains/:id/status-page → unpublish it                          [admin]
+GET    /api/v1/domains/:id/usage      → daily usage over ?days= (30, up to 400) or ?month=YYYY-MM; ?format=csv
+GET    /api/v1/domains/:id/emergency  → emergency read access and its links    [admin]
+PUT    /api/v1/domains/:id/emergency  → allow or refuse it (refusing revokes every link) [admin]
+POST   /api/v1/domains/:id/emergency/links → a read link for one recipient, 72 h at most (shown once) [admin]
+DELETE /api/v1/domains/:id/emergency/links/:link → revoke one                 [admin]
+GET    /api/v1/usage                  → the same for every domain the caller can see; ?format=csv
 
 # Queue
-GET    /api/v1/queue?status=queued    → queued mail (paginated)
+GET    /api/v1/queue?status=queued    → queued mail (paginated; ?q= searches, the answer has the total)
+POST   /api/v1/queue/bulk             → retry, release or delete by ids or by filter (5000 at most, dry run) [operator]
 GET    /api/v1/queue/:id              → one message, without its body
 GET    /api/v1/queue/:id/raw          → raw .eml body (audit logged)             [operator]
 POST   /api/v1/queue/:id/retry        → force a retry now                        [operator]
@@ -294,6 +334,11 @@ GET    /api/v1/smtp-users             → submission accounts                   
 POST   /api/v1/smtp-users             → add one                                  [admin]
 PATCH  /api/v1/smtp-users/:id         → update it                                [admin]
 DELETE /api/v1/smtp-users/:id         → remove it                                [admin]
+GET    /api/v1/arc                    → the node's ARC key and its record        [fleet]
+POST   /api/v1/arc                    → generate or rotate it (starts inactive)  [admin]
+PATCH  /api/v1/arc                    → activate (checks DNS first unless forced) or deactivate it [admin]
+DELETE /api/v1/arc                    → delete it                                [admin]
+POST   /api/v1/arc/check              → does the published record match          [fleet]
 GET    /api/v1/routes                 → per-destination outbound routes          [fleet]
 POST   /api/v1/routes                 → add one                                  [admin]
 PATCH  /api/v1/routes/:id             → update it                                [admin]
@@ -332,6 +377,7 @@ POST   /api/v1/maintenance/drain      → enter or leave drain mode             
 
 # Cluster
 GET    /api/v1/cluster                → the fleet, with per-node config drift    [fleet]
+GET    /api/v1/cluster/replication    → copies of held mail: own mail copied or not, copies held for others [fleet]
 DELETE /api/v1/cluster/nodes/:id      → forget a node that is gone for good      [admin]
 ```
 
@@ -342,6 +388,21 @@ rather than by a session, and answer 404 when clustering is off:
 ```
 POST   /api/v1/cluster/heartbeat    → a peer reports itself; the answer is ours
 GET    /api/v1/cluster/config       → the primary's configuration, for a follower
+POST   /api/v1/cluster/replicas     → store a copy of a held message (envelope line, then the body)
+POST   /api/v1/cluster/replicas/held → which of these ids are still held here
+POST   /api/v1/cluster/replicas/promoted → which of the asker's messages we took over
+```
+
+A replica's body is covered by the signature through `X-XeronMX-Content-SHA256`,
+which is signed before the body is read and checked once it has been stored.
+
+A few pages are public, without a session, and only reachable with a secret
+token in their address. Wrong tokens are rate limited per client address:
+
+```
+GET    /status/:token               → the domain's status page (HTML, or JSON with ?format=json)
+POST   /flush/:token                → the flush endpoint above, for the primary to call
+GET    /emergency/:token            → the held mail of one recipient; every list, read and download is recorded
 ```
 
 ### 4.5 Security

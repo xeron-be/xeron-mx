@@ -13,6 +13,7 @@ queue:
   allow_private_destinations: true
 health:
   interval: 2s
+  idle_interval: 2s
   timeout: 2s
   failure_threshold: 1
   success_threshold: 1

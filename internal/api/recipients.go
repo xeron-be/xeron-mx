@@ -72,3 +72,15 @@ func (s *Server) handleSetRecipients(w http.ResponseWriter, r *http.Request) {
 	})
 	s.ok(w, http.StatusOK, map[string]any{"recipients": list})
 }
+
+func (s *Server) handleClearRecipientChecks(w http.ResponseWriter, r *http.Request) {
+	d, ok := s.lookupDomain(w, r)
+	if !ok {
+		return
+	}
+	if err := s.db.ClearRecipientChecks(r.Context(), d.ID); err != nil {
+		s.fail(w, r, http.StatusInternalServerError, ErrRecipientsUpdateFailed)
+		return
+	}
+	s.ok(w, http.StatusOK, map[string]any{"cleared": true})
+}

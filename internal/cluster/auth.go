@@ -30,26 +30,37 @@ var (
 	ErrBadHeader = errors.New("cluster: the signature headers are malformed")
 )
 
-func signingString(timestamp int64, method, path string, body []byte) []byte {
+func BodyDigest(body []byte) string {
 	sum := sha256.Sum256(body)
-	return fmt.Appendf(nil, "%d.%s.%s.%s",
-		timestamp, strings.ToUpper(method), path, hex.EncodeToString(sum[:]))
+	return hex.EncodeToString(sum[:])
 }
 
-func sign(secret string, timestamp int64, method, path string, body []byte) string {
+func signingString(timestamp int64, method, path, digest string) []byte {
+	return fmt.Appendf(nil, "%d.%s.%s.%s", timestamp, strings.ToUpper(method), path, digest)
+}
+
+func sign(secret string, timestamp int64, method, path, digest string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write(signingString(timestamp, method, path, body))
+	mac.Write(signingString(timestamp, method, path, digest))
 	return "sha256=" + hex.EncodeToString(mac.Sum(nil))
 }
 
 func SignRequest(req *http.Request, secret, nodeID string, body []byte) {
+	SignRequestDigest(req, secret, nodeID, BodyDigest(body))
+}
+
+func SignRequestDigest(req *http.Request, secret, nodeID, digest string) {
 	ts := time.Now().Unix()
 	req.Header.Set(NodeHeader, nodeID)
 	req.Header.Set(TimestampHeader, strconv.FormatInt(ts, 10))
-	req.Header.Set(SignatureHeader, sign(secret, ts, req.Method, req.URL.Path, body))
+	req.Header.Set(SignatureHeader, sign(secret, ts, req.Method, req.URL.Path, digest))
 }
 
 func Verify(r *http.Request, secret, selfID string, body []byte) (string, error) {
+	return VerifyDigest(r, secret, selfID, BodyDigest(body))
+}
+
+func VerifyDigest(r *http.Request, secret, selfID, digest string) (string, error) {
 	if secret == "" {
 		return "", ErrNoSecret
 	}
@@ -69,7 +80,7 @@ func Verify(r *http.Request, secret, selfID string, body []byte) (string, error)
 		return "", ErrStale
 	}
 
-	expected := sign(secret, ts, r.Method, r.URL.Path, body)
+	expected := sign(secret, ts, r.Method, r.URL.Path, digest)
 	if subtle.ConstantTimeCompare([]byte(expected), []byte(presented)) != 1 {
 		return "", ErrBadSig
 	}

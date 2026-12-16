@@ -28,6 +28,17 @@ type Counters struct {
 	SMTPConnections   atomic.Int64
 	ProbesTotal       atomic.Int64
 	ProbesFailed      atomic.Int64
+
+	DeferredPrimaryUp   atomic.Int64
+	RecipientChecks     atomic.Int64
+	RecipientsUnknown   atomic.Int64
+	RecipientCheckLimit atomic.Int64
+
+	ReplicasSent     atomic.Int64
+	ReplicasFailed   atomic.Int64
+	ReplicasPromoted atomic.Int64
+	FlushRequests    atomic.Int64
+	EmergencyReads   atomic.Int64
 }
 
 type Collector struct {
@@ -44,6 +55,10 @@ func New(db *store.DB, counters *Counters, token string, log *slog.Logger) *Coll
 
 func (c *Collector) Handler() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		if c.token == "" && forwarded(r) {
+			http.NotFound(w, r)
+			return
+		}
 		if c.token != "" {
 
 			auth := r.Header.Get("Authorization")
@@ -88,6 +103,25 @@ func (c *Collector) Write(ctx context.Context, w io.Writer) error {
 		float64(c.counters.ProbesTotal.Load()))
 	b.counter("xeronmx_probes_failed_total", "Primary health probes that failed.",
 		float64(c.counters.ProbesFailed.Load()))
+	b.counter("xeronmx_deferred_primary_up_total",
+		"Recipients answered 451 because the domain only accepts mail during an outage and its primary is up.",
+		float64(c.counters.DeferredPrimaryUp.Load()))
+	b.counter("xeronmx_recipient_checks_total", "Recipients checked with the primary (RCPT callout).",
+		float64(c.counters.RecipientChecks.Load()))
+	b.counter("xeronmx_recipients_unknown_total", "Recipients refused because the primary does not know them.",
+		float64(c.counters.RecipientsUnknown.Load()))
+	b.counter("xeronmx_recipient_check_limited_total", "Recipients deferred because the per-domain callout limit was reached.",
+		float64(c.counters.RecipientCheckLimit.Load()))
+	b.counter("xeronmx_replicas_sent_total", "Accepted messages copied to another cluster node before answering 250.",
+		float64(c.counters.ReplicasSent.Load()))
+	b.counter("xeronmx_replicas_failed_total", "Accepted messages that no other cluster node took a copy of.",
+		float64(c.counters.ReplicasFailed.Load()))
+	b.counter("xeronmx_replicas_promoted_total", "Copies taken over from a silent node and delivered from here.",
+		float64(c.counters.ReplicasPromoted.Load()))
+	b.counter("xeronmx_flush_requests_total", "Calls to a domain's flush URL.",
+		float64(c.counters.FlushRequests.Load()))
+	b.counter("xeronmx_emergency_reads_total", "Held messages opened through an emergency access link.",
+		float64(c.counters.EmergencyReads.Load()))
 
 	stats, err := c.db.Stats(ctx)
 	if err != nil {
@@ -204,4 +238,17 @@ func escapeLabel(s string) string {
 
 func subtleCompare(a, b string) int {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b))
+}
+
+var forwardingHeaders = []string{
+	"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-Ip",
+}
+
+func forwarded(r *http.Request) bool {
+	for _, h := range forwardingHeaders {
+		if r.Header.Get(h) != "" {
+			return true
+		}
+	}
+	return false
 }

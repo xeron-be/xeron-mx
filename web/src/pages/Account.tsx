@@ -1,5 +1,7 @@
 import { useState, type FormEvent } from "react";
-import { api, type TOTPSetup, type User } from "../api";
+import { api, type SecurityKey, type TOTPSetup, type User } from "../api";
+import { createCredential, securityKeysSupported } from "../webauthn";
+import { relative } from "../format";
 import { Alert, Card, Pill } from "../components/ui";
 import { useAsync } from "../useAsync";
 import { useT } from "../i18n";
@@ -26,12 +28,16 @@ export function Account({ refreshKey }: { refreshKey: number }) {
                     <p className="hint">{t("account.subtitle")}</p>
                 </div>
             </div>
+            {me.data.second_factor_setup_required && (
+                <Alert tone="warn">{t("account.twoFactorRequired")}</Alert>
+            )}
             {me.data.has_password === false ? (
                 <p className="hint">{t("account.ssoOnly")}</p>
             ) : (
                 <div className="stack">
                     <ChangePassword />
                     <SecondFactor user={me.data} onChanged={reload} />
+                    <SecurityKeys onChanged={reload} />
                 </div>
             )}
         </Card>
@@ -382,6 +388,137 @@ function RecoveryCodes({ codes, onDone }: { codes: string[]; onDone: () => void 
                     {t("account.saved")}
                 </button>
             </div>
+        </div>
+    );
+}
+
+function SecurityKeys({ onChanged }: { onChanged: () => void }) {
+    const t = useT();
+    const [version, setVersion] = useState(0);
+    const keys = useAsync<{ credentials: SecurityKey[] }>(api.securityKeys, [version]);
+    const [adding, setAdding] = useState(false);
+    const [removing, setRemoving] = useState<SecurityKey | null>(null);
+    const [name, setName] = useState("");
+    const [password, setPassword] = useState("");
+    const [error, setError] = useState("");
+    const [busy, setBusy] = useState(false);
+    const supported = securityKeysSupported();
+
+    function reset() {
+        setAdding(false);
+        setRemoving(null);
+        setName("");
+        setPassword("");
+        setError("");
+    }
+
+    async function add(e: FormEvent) {
+        e.preventDefault();
+        setError("");
+        setBusy(true);
+        try {
+            const begin = await api.securityKeyBegin(password);
+            const created = await createCredential(begin.publicKey);
+            await api.securityKeyFinish({ name: name.trim() || t("account.keyDefaultName"), ...created });
+            reset();
+            setVersion((v) => v + 1);
+            onChanged();
+        } catch (err) {
+            setError(err instanceof DOMException ? t("auth.keyCancelled") : err instanceof Error ? err.message : t("common.somethingWrong"));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    async function remove(e: FormEvent) {
+        e.preventDefault();
+        if (!removing) return;
+        setError("");
+        setBusy(true);
+        try {
+            await api.deleteSecurityKey(removing.id, password);
+            reset();
+            setVersion((v) => v + 1);
+            onChanged();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : t("common.somethingWrong"));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    const list = keys.data?.credentials ?? [];
+    return (
+        <div className="account-part">
+            <h3>{t("account.keysTitle")}</h3>
+            <p className="hint">{t("account.keysHint")}</p>
+            {error && <Alert>{error}</Alert>}
+            {list.length > 0 && (
+                <table>
+                    <thead>
+                        <tr>
+                            <th>{t("account.keyName")}</th>
+                            <th>{t("account.keyAdded")}</th>
+                            <th>{t("account.keyLastUsed")}</th>
+                            <th></th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {list.map((k) => (
+                            <tr key={k.id}>
+                                <td>{k.name}</td>
+                                <td>{relative(k.created_at)}</td>
+                                <td>{k.last_used_at ? relative(k.last_used_at) : t("common.never")}</td>
+                                <td style={{ textAlign: "right" }}>
+                                    <button className="btn-sm btn-danger" onClick={() => { reset(); setRemoving(k); }}>
+                                        {t("account.keyRemove")}
+                                    </button>
+                                </td>
+                            </tr>
+                        ))}
+                    </tbody>
+                </table>
+            )}
+            {removing ? (
+                <form onSubmit={remove}>
+                    <p className="hint">{t("account.keyRemoveConfirm", { name: removing.name })}</p>
+                    <div className="field">
+                        <label htmlFor="key-rm-pw">{t("account.currentPassword")}</label>
+                        <input id="key-rm-pw" type="password" autoComplete="current-password" value={password}
+                            onChange={(e) => setPassword(e.target.value)} required autoFocus />
+                    </div>
+                    <div className="row">
+                        <button type="submit" className="btn-danger" disabled={busy}>{busy ? t("common.working") : t("account.keyRemove")}</button>
+                        <button type="button" className="btn-sm" onClick={reset}>{t("common.cancel")}</button>
+                    </div>
+                </form>
+            ) : adding ? (
+                <form onSubmit={add}>
+                    <div className="field">
+                        <label htmlFor="key-name">{t("account.keyName")}</label>
+                        <input id="key-name" value={name} maxLength={64} placeholder={t("account.keyDefaultName")}
+                            onChange={(e) => setName(e.target.value)} autoFocus />
+                    </div>
+                    <div className="field">
+                        <label htmlFor="key-pw">{t("account.currentPassword")}</label>
+                        <input id="key-pw" type="password" autoComplete="current-password" value={password}
+                            onChange={(e) => setPassword(e.target.value)} required />
+                        <div className="hint">{t("account.keyTouchHint")}</div>
+                    </div>
+                    <div className="row">
+                        <button type="submit" className="btn-primary" disabled={busy}>{busy ? t("common.working") : t("account.keyRegister")}</button>
+                        <button type="button" className="btn-sm" onClick={reset}>{t("common.cancel")}</button>
+                    </div>
+                </form>
+            ) : (
+                <>
+                    {list.length === 0 && <Pill tone="mute">{t("account.keysNone")}</Pill>}{" "}
+                    <button className="btn-sm" disabled={!supported} onClick={() => { reset(); setAdding(true); }}>
+                        {t("account.keyAdd")}
+                    </button>
+                    {!supported && <div className="hint">{t("auth.keyUnsupported")}</div>}
+                </>
+            )}
         </div>
     );
 }

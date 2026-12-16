@@ -88,7 +88,7 @@ func (a *Alerter) sendEmail(ctx context.Context, al Alert) error {
 	if err := client.Mail(cfg.From, nil); err != nil {
 		return fmt.Errorf("MAIL FROM: %w", err)
 	}
-	for _, rcpt := range cfg.To {
+	for _, rcpt := range recipientsOf(al, cfg.To) {
 		if err := client.Rcpt(rcpt, nil); err != nil {
 			return fmt.Errorf("RCPT TO %s: %w", rcpt, err)
 		}
@@ -117,8 +117,12 @@ func (a *Alerter) message(al Alert) string {
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "From: %s\r\n", header(a.cfg.Email.From))
-	fmt.Fprintf(&b, "To: %s\r\n", header(strings.Join(a.cfg.Email.To, ", ")))
-	fmt.Fprintf(&b, "Subject: [XeronMX %s] %s\r\n", header(strings.ToUpper(al.Severity)), header(al.Title))
+	fmt.Fprintf(&b, "To: %s\r\n", header(strings.Join(recipientsOf(al, a.cfg.Email.To), ", ")))
+	if len(al.To) > 0 {
+		fmt.Fprintf(&b, "Subject: %s\r\n", header(al.Title))
+	} else {
+		fmt.Fprintf(&b, "Subject: [XeronMX %s] %s\r\n", header(strings.ToUpper(al.Severity)), header(al.Title))
+	}
 	fmt.Fprintf(&b, "Date: %s\r\n", al.At.Format(time.RFC1123Z))
 	fmt.Fprintf(&b, "Message-ID: <%s@%s>\r\n", id, header(a.host))
 	fmt.Fprintf(&b, "Auto-Submitted: auto-generated\r\n")
@@ -137,6 +141,13 @@ func (a *Alerter) message(al Alert) string {
 	}
 	b.WriteString("\r\n-- \r\nSent by XeronMX. This mailbox is not monitored.\r\n")
 	return b.String()
+}
+
+func recipientsOf(al Alert, fallback []string) []string {
+	if len(al.To) > 0 {
+		return al.To
+	}
+	return fallback
 }
 
 func header(s string) string {

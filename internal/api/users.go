@@ -19,6 +19,7 @@ type userJSON struct {
 	AllowedDomains []string   `json:"allowed_domains"`
 	HasPassword    bool       `json:"has_password"`
 	TOTPEnabled    bool       `json:"totp_enabled"`
+	SecurityKeys   int        `json:"security_keys"`
 	IsSSO          bool       `json:"is_sso"`
 	CreatedAt      time.Time  `json:"created_at"`
 	LastLoginAt    *time.Time `json:"last_login_at,omitempty"`
@@ -52,7 +53,9 @@ func (s *Server) handleListUsers(w http.ResponseWriter, r *http.Request) {
 
 	out := make([]userJSON, 0, len(users))
 	for _, u := range users {
-		out = append(out, renderUser(u))
+		ju := renderUser(u)
+		ju.SecurityKeys, _ = s.db.CountWebAuthnCredentials(r.Context(), u.ID)
+		out = append(out, ju)
 	}
 	s.ok(w, http.StatusOK, map[string]any{"users": out})
 }
@@ -190,9 +193,20 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, ErrOwnTOTPReset)
 		return
 	}
-	if req.ResetTOTP && target.TOTPEnabled {
-		if err := s.db.DisableTOTP(r.Context(), id); err != nil {
-			s.log.Error("reset totp failed", "error", err)
+	keys := 0
+	if req.ResetTOTP {
+		keys, _ = s.db.CountWebAuthnCredentials(r.Context(), id)
+	}
+	if req.ResetTOTP && (target.TOTPEnabled || keys > 0) {
+		if target.TOTPEnabled {
+			if err := s.db.DisableTOTP(r.Context(), id); err != nil {
+				s.log.Error("reset totp failed", "error", err)
+				s.fail(w, r, http.StatusInternalServerError, ErrUserUpdateFailed)
+				return
+			}
+		}
+		if err := s.db.DeleteWebAuthnCredentials(r.Context(), id); err != nil {
+			s.log.Error("reset security keys failed", "error", err)
 			s.fail(w, r, http.StatusInternalServerError, ErrUserUpdateFailed)
 			return
 		}
@@ -201,7 +215,7 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 			by = &current.ID
 		}
 		s.audit(r.Context(), r, &store.Event{
-			Type: EventTOTPReset, UserID: by, Data: map[string]any{"user_id": id, "email": target.Email},
+			Type: EventTOTPReset, UserID: by, Data: map[string]any{"user_id": id, "email": target.Email, "security_keys": keys},
 		})
 		s.log.Warn("two-factor authentication reset by an admin", "email", target.Email)
 	}

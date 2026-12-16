@@ -328,3 +328,83 @@ func TestHelloName(t *testing.T) {
 		t.Fatalf("HelloName = %q", got)
 	}
 }
+
+func TestDialFallsBackToTheNextPrimary(t *testing.T) {
+	dead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := dead.Addr().String()
+	dead.Close()
+
+	p := startPrimary(t, &fakePrimary{})
+	d := p.domain(t, TLSNone)
+	host, port, _ := net.SplitHostPort(deadAddr)
+	d.PrimaryHost = host
+	d.PrimaryPort, _ = strconv.Atoi(port)
+	d.FallbackHosts = []string{p.addr}
+
+	if err := dial(t, d); err != nil {
+		t.Fatalf("Dial with a reachable fallback = %v", err)
+	}
+	if p.lastEHLO() == "" {
+		t.Fatal("the fallback primary was never greeted")
+	}
+}
+
+func TestDialReportsEveryPrimaryWhenAllFail(t *testing.T) {
+	var addrs []string
+	for i := 0; i < 2; i++ {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		addrs = append(addrs, ln.Addr().String())
+		ln.Close()
+	}
+	host, port, _ := net.SplitHostPort(addrs[0])
+	n, _ := strconv.Atoi(port)
+	d := &store.Domain{Name: "example.com", PrimaryHost: host, PrimaryPort: n, PrimaryTLS: TLSNone,
+		FallbackHosts: []string{addrs[1]}}
+
+	err := dial(t, d)
+	if err == nil {
+		t.Fatal("Dial succeeded with no primary listening")
+	}
+	for _, a := range addrs {
+		if !strings.Contains(err.Error(), a) {
+			t.Errorf("error %q does not name %s", err, a)
+		}
+	}
+}
+
+func TestDialKeepsTheNonPublicSentinelAcrossHosts(t *testing.T) {
+	d := &store.Domain{Name: "example.com", PrimaryHost: "127.0.0.1", PrimaryPort: 1, PrimaryTLS: TLSNone,
+		FallbackHosts: []string{"10.0.0.1:25"}}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, err := Dial(ctx, d, "x", PublicOnly(true))
+	if !errors.Is(err, ErrNonPublicAddress) {
+		t.Fatalf("err = %v; want ErrNonPublicAddress", err)
+	}
+}
+
+func TestSplitFallback(t *testing.T) {
+	cases := []struct {
+		in   string
+		host string
+		port int
+	}{
+		{"mx2.example.com", "mx2.example.com", 25},
+		{"mx2.example.com:2525", "mx2.example.com", 2525},
+		{"[2001:db8::1]:587", "2001:db8::1", 587},
+		{"[2001:db8::1]", "2001:db8::1", 25},
+		{"mx2.example.com:0", "mx2.example.com:0", 25},
+	}
+	for _, c := range cases {
+		host, port := SplitFallback(c.in, 25)
+		if host != c.host || port != c.port {
+			t.Errorf("SplitFallback(%q) = %q, %d; want %q, %d", c.in, host, port, c.host, c.port)
+		}
+	}
+}

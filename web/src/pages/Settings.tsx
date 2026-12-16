@@ -6,6 +6,7 @@ import {
     type Domain,
     type EventCategory,
     type UserAccount,
+    type ARCInfo,
     type Webhook,
 } from "../api";
 import { relative } from "../format";
@@ -13,6 +14,7 @@ import { Alert, Card, Empty, PageHead, Pill } from "../components/ui";
 import { useAsync } from "../useAsync";
 import { useT, type TFunction } from "../i18n";
 import { Account } from "./Account";
+import { CopyButton } from "./Domains";
 import type { TranslationKey } from "../locales/en";
 
 export function Settings({
@@ -40,6 +42,7 @@ export function Settings({
                             currentUserEmail={currentUserEmail}
                             onChanged={onChanged}
                         />
+                        <NodeARCKey refreshKey={refreshKey} />
                         <Webhooks refreshKey={refreshKey} canEdit={canEdit} onChanged={onChanged} />
                         <Tokens refreshKey={refreshKey} canEdit={canEdit} onChanged={onChanged} />
                     </>
@@ -266,7 +269,10 @@ function Operators({
                                                     <Pill tone={op.totp_enabled ? "ok" : "mute"}>
                                                         {op.totp_enabled ? t("operators.totpOn") : t("operators.totpOff")}
                                                     </Pill>
-                                                    {canEdit && !isSelf && op.totp_enabled && (
+                                                    {(op.security_keys ?? 0) > 0 && (
+                                                        <Pill tone="ok">{t("operators.keys", { count: String(op.security_keys) })}</Pill>
+                                                    )}
+                                                    {canEdit && !isSelf && (op.totp_enabled || (op.security_keys ?? 0) > 0) && (
                                                         <button
                                                             className="btn-sm"
                                                             style={{ padding: "0 .4rem", fontSize: ".75rem" }}
@@ -934,5 +940,103 @@ function AddWebhook({
                 </button>
             </div>
         </form>
+    );
+}
+
+function NodeARCKey({ refreshKey }: { refreshKey: number }) {
+    const t = useT();
+    const [version, setVersion] = useState(0);
+    const arc = useAsync<ARCInfo>(api.getARC, [refreshKey, version]);
+    const [algorithm, setAlgorithm] = useState("rsa");
+    const [error, setError] = useState("");
+    const [note, setNote] = useState("");
+    const [busy, setBusy] = useState(false);
+
+    async function run(action: () => Promise<unknown>, done?: string) {
+        setError("");
+        setNote("");
+        setBusy(true);
+        try {
+            await action();
+            if (done) setNote(done);
+            setVersion((v) => v + 1);
+        } catch (err) {
+            setError(err instanceof Error ? err.message : t("common.somethingWrong"));
+        } finally {
+            setBusy(false);
+        }
+    }
+
+    const info = arc.data;
+    return (
+        <Card>
+            <div className="section-head">
+                <div>
+                    <h2>{t("arc.title")}</h2>
+                    <p className="hint">{t("arc.subtitle")}</p>
+                </div>
+            </div>
+            {error && <Alert>{error}</Alert>}
+            {note && <Alert tone="ok">{note}</Alert>}
+            {!info ? null : !info.enabled ? (
+                <p className="hint">{t("arc.disabled")}</p>
+            ) : !info.key ? (
+                <div className="row" style={{ alignItems: "center" }}>
+                    <select value={algorithm} onChange={(e) => setAlgorithm(e.target.value)} style={{ width: "auto" }}>
+                        <option value="rsa">RSA 2048</option>
+                        <option value="ed25519">Ed25519</option>
+                    </select>
+                    <button className="btn-primary" disabled={busy} onClick={() => run(() => api.createARC(algorithm))}>
+                        {t("arc.generate", { domain: info.domain })}
+                    </button>
+                </div>
+            ) : (
+                <div className="stack">
+                    <div className="row" style={{ alignItems: "center", gap: ".5rem" }}>
+                        <Pill tone={info.key.active ? "ok" : "warn"}>
+                            {info.key.active ? t("arc.active") : t("arc.waiting")}
+                        </Pill>
+                        <span className="mono">d={info.domain} s={info.key.selector} ({info.key.algorithm})</span>
+                    </div>
+                    <div className="dkim-field">
+                        <label>{t("domains.dkimRecordName")} (TXT)</label>
+                        <div className="dkim-copy-box">
+                            <code>{info.key.record.name}</code>
+                            <CopyButton text={info.key.record.name} />
+                        </div>
+                    </div>
+                    <div className="dkim-field">
+                        <label>{t("domains.dkimRecordValue")}</label>
+                        <div className="dkim-copy-box">
+                            <code>{info.key.record.value}</code>
+                            <CopyButton text={info.key.record.value} />
+                        </div>
+                    </div>
+                    <p className="hint">{info.key.record.note}</p>
+                    <div className="row">
+                        {info.key.active ? (
+                            <button className="btn-sm" disabled={busy} onClick={() => run(() => api.setARCActive(false))}>
+                                {t("arc.deactivate")}
+                            </button>
+                        ) : (
+                            <>
+                                <button className="btn-primary" disabled={busy} onClick={() => run(() => api.setARCActive(true), t("arc.activated"))}>
+                                    {t("arc.activate")}
+                                </button>
+                                <button className="btn-sm" disabled={busy} onClick={() => run(() => api.setARCActive(true, true), t("arc.activated"))}>
+                                    {t("arc.activateAnyway")}
+                                </button>
+                            </>
+                        )}
+                        <button className="btn-sm" disabled={busy} onClick={() => { if (confirm(t("arc.rotateConfirm"))) run(() => api.createARC(info.key!.algorithm)); }}>
+                            {t("arc.rotate")}
+                        </button>
+                        <button className="btn-sm btn-danger" disabled={busy} onClick={() => { if (confirm(t("arc.deleteConfirm"))) run(() => api.deleteARC()); }}>
+                            {t("arc.delete")}
+                        </button>
+                    </div>
+                </div>
+            )}
+        </Card>
     );
 }

@@ -43,13 +43,6 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s-headless" (include "xeronmx.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
-{{/*
-The in-cluster address of one replica.
-
-A StatefulSet gives every pod a name that survives rescheduling, so peer
-addresses can be generated instead of configured. That is the whole reason this
-chart uses a StatefulSet even at one replica.
-*/}}
 {{- define "xeronmx.podURL" -}}
 {{- $full := include "xeronmx.fullname" .ctx -}}
 {{- $headless := include "xeronmx.headlessName" .ctx -}}
@@ -74,10 +67,6 @@ chart uses a StatefulSet even at one replica.
 {{- end -}}
 {{- end -}}
 
-{{/*
-Whether the chart needs to create a Secret of its own. It does not when the
-operator supplied one, and it does not when there is nothing secret to put in it.
-*/}}
 {{- define "xeronmx.createSecret" -}}
 {{- if .Values.existingSecret -}}
 false

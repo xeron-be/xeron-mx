@@ -10,8 +10,6 @@ LDFLAGS := -s -w \
 	-X $(PKG)/internal/version.Commit=$(COMMIT) \
 	-X $(PKG)/internal/version.Date=$(DATE)
 
-# Build the admin SPA into internal/ui/dist, where go:embed picks it up.
-# Requires Node; `make build` works without it, serving a page that says so.
 .PHONY: ui
 ui:
 	rm -rf internal/ui/dist/assets internal/ui/dist/index.html
@@ -30,7 +28,6 @@ build:
 test:
 	go test ./...
 
-# The race detector needs a C toolchain. On Windows without gcc, use `make test`.
 .PHONY: race
 race:
 	CGO_ENABLED=1 go test -race ./...
@@ -43,15 +40,12 @@ fmt:
 vet:
 	go vet ./...
 
-# What CI runs, and what a pull request should pass before it is opened.
 .PHONY: check
 check:
 	@test -z "$$(gofmt -l ./cmd ./internal)" || { echo "gofmt needed:"; gofmt -l ./cmd ./internal; exit 1; }
 	go vet ./...
 	CGO_ENABLED=1 go test -race ./...
 
-# Renders the Helm chart in a few combinations and feeds each generated
-# xeronmx.yaml through the daemon's own loader. Needs helm on PATH.
 .PHONY: chart
 chart:
 	helm lint deploy/helm/xeronmx
@@ -66,7 +60,6 @@ docker:
 run: build
 	./bin/$(BINARY) -config xeronmx.yaml
 
-# Everything a release needs, from a clean checkout.
 .PHONY: all
 all: ui build
 
@@ -74,10 +67,18 @@ all: ui build
 clean:
 	rm -rf bin dist web/node_modules internal/ui/dist/assets internal/ui/dist/index.html
 
-# The outage drill CI runs: real Postfix in a container, the primary taken down,
-# XeronMX killed with SIGKILL twice, every message checked at the primary.
-# Needs Docker, swaks and python3.
 .PHONY: drill
 drill:
 	CGO_ENABLED=0 GOOS=linux go build -trimpath -o bin/xeronmx ./cmd/xeronmx
 	bash test/drill/run.sh
+
+OLD_REF ?= v1.1.0
+.PHONY: drill-extra
+drill-extra:
+	CGO_ENABLED=0 GOOS=linux go build -trimpath -o bin/xeronmx ./cmd/xeronmx
+	rm -rf bin/old-src && mkdir -p bin/old-src
+	git archive $(OLD_REF) | tar -x -C bin/old-src
+	cd bin/old-src && CGO_ENABLED=0 GOOS=linux go build -trimpath -o ../xeronmx-old ./cmd/xeronmx
+	rm -rf bin/old-src
+	bash test/drill/extra.sh
+	bash test/drill/replication.sh

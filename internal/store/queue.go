@@ -19,6 +19,10 @@ var ErrNotFound = errors.New("store: not found")
 var ErrQueueFull = errors.New("store: queue full")
 
 func (db *DB) Enqueue(ctx context.Context, m *Message) error {
+	return db.enqueue(ctx, m, true)
+}
+
+func (db *DB) enqueue(ctx context.Context, m *Message, countUsage bool) error {
 	to, err := json.Marshal(m.EnvelopeTo)
 	if err != nil {
 		return fmt.Errorf("store: marshal recipients: %w", err)
@@ -42,13 +46,18 @@ func (db *DB) Enqueue(ctx context.Context, m *Message) error {
 	if err != nil {
 		return fmt.Errorf("store: enqueue: %w", err)
 	}
+	if direction == DirectionInbound && countUsage {
+		db.bumpUsage(ctx, m.DomainID, m.ReceivedAt, "received", m.SizeBytes)
+		db.notePeakHeld(ctx, m.DomainID, m.ReceivedAt)
+	}
 	return nil
 }
 
 type QueueStats struct {
-	Pending      int64
-	PendingBytes int64
-	Total        int64
+	Pending            int64
+	PendingBytes       int64
+	Total              int64
+	PendingQuarantined int64
 }
 
 func (db *DB) Stats(ctx context.Context) (QueueStats, error) {
@@ -57,8 +66,9 @@ func (db *DB) Stats(ctx context.Context) (QueueStats, error) {
 		SELECT
 			COALESCE(SUM(CASE WHEN status IN ('queued','delivering') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN status IN ('queued','delivering') THEN size_bytes ELSE 0 END), 0),
-			COUNT(*)
-		FROM queue`).Scan(&s.Pending, &s.PendingBytes, &s.Total)
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN status IN ('queued','delivering') AND quarantined_at IS NOT NULL THEN 1 ELSE 0 END), 0)
+		FROM queue`).Scan(&s.Pending, &s.PendingBytes, &s.Total, &s.PendingQuarantined)
 	if err != nil {
 		return s, fmt.Errorf("store: stats: %w", err)
 	}
@@ -82,10 +92,11 @@ func (db *DB) StatsForDomains(ctx context.Context, domainIDs []int64) (QueueStat
 		SELECT
 			COALESCE(SUM(CASE WHEN status IN ('queued','delivering') THEN 1 ELSE 0 END), 0),
 			COALESCE(SUM(CASE WHEN status IN ('queued','delivering') THEN size_bytes ELSE 0 END), 0),
-			COUNT(*)
+			COUNT(*),
+			COALESCE(SUM(CASE WHEN status IN ('queued','delivering') AND quarantined_at IS NOT NULL THEN 1 ELSE 0 END), 0)
 		FROM queue
 		WHERE domain_id IN (%s)`, inClause)
-	err := db.QueryRowContext(ctx, query, args...).Scan(&s.Pending, &s.PendingBytes, &s.Total)
+	err := db.QueryRowContext(ctx, query, args...).Scan(&s.Pending, &s.PendingBytes, &s.Total, &s.PendingQuarantined)
 	if err != nil {
 		return s, fmt.Errorf("store: stats for domains: %w", err)
 	}
@@ -120,6 +131,26 @@ func (db *DB) CountPendingForDomain(ctx context.Context, domainID int64) (int64,
 		return 0, fmt.Errorf("store: count pending: %w", err)
 	}
 	return n, nil
+}
+
+func (db *DB) PendingInboundByDomain(ctx context.Context) (map[int64]int64, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT domain_id, COUNT(*) FROM queue
+		WHERE direction = 'inbound' AND status IN ('queued','delivering') AND quarantined_at IS NULL
+		GROUP BY domain_id`)
+	if err != nil {
+		return nil, fmt.Errorf("store: pending by domain: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var id, n int64
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
 }
 
 func (db *DB) ClaimBatch(ctx context.Context, workerID string, limit int, now time.Time) ([]*Message, error) {
@@ -190,19 +221,37 @@ func (db *DB) claimOutbound(ctx context.Context, workerID string, limit int, now
 }
 
 func (db *DB) MarkDelivered(ctx context.Context, id string, at time.Time) error {
-	return db.exec(ctx, `
+	return db.finish(ctx, "delivered", at, `
 		UPDATE queue
 		SET status = 'delivered', delivered_at = ?, last_error = '',
 		    claimed_at = NULL, claimed_by = ''
-		WHERE id = ?`, formatTime(at), id)
+		WHERE id = ?
+		RETURNING domain_id, direction, envelope_from`, formatTime(at), id)
 }
 
 func (db *DB) MarkFailed(ctx context.Context, id, reason string) error {
-	return db.exec(ctx, `
+	return db.finish(ctx, "failed", time.Now(), `
 		UPDATE queue
 		SET status = 'failed', last_error = ?, attempts = attempts + 1,
 		    claimed_at = NULL, claimed_by = ''
-		WHERE id = ?`, truncate(reason, 1000), id)
+		WHERE id = ?
+		RETURNING domain_id, direction, envelope_from`, truncate(reason, 1000), id)
+}
+
+func (db *DB) finish(ctx context.Context, outcome string, at time.Time, query string, args ...any) error {
+	var (
+		domainID        int64
+		direction, from string
+	)
+	err := db.QueryRowContext(ctx, query, args...).Scan(&domainID, &direction, &from)
+	if errors.Is(err, sql.ErrNoRows) {
+		return ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("store: exec: %w", err)
+	}
+	db.usageForFinished(ctx, domainID, direction, from, at, outcome)
+	return nil
 }
 
 func (db *DB) Reschedule(ctx context.Context, id string, attempts int, reason string, base, max time.Duration, now time.Time) error {
@@ -246,21 +295,39 @@ func (db *DB) ExpireOverdue(ctx context.Context, now time.Time) ([]string, error
 		SET status = 'expired',
 		    last_error = 'retention exceeded before the primary accepted it'
 		WHERE status = 'queued' AND quarantined_at IS NULL AND expires_at <= ?
-		RETURNING id`, formatTime(now))
+		RETURNING id, domain_id, direction`, formatTime(now))
 	if err != nil {
 		return nil, fmt.Errorf("store: expire: %w", err)
 	}
-	defer rows.Close()
 
-	var ids []string
+	var (
+		ids     []string
+		inbound []int64
+	)
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var (
+			id        string
+			domainID  int64
+			direction string
+		)
+		if err := rows.Scan(&id, &domainID, &direction); err != nil {
+			rows.Close()
 			return nil, err
 		}
 		ids = append(ids, id)
+		if direction == string(DirectionInbound) {
+			inbound = append(inbound, domainID)
+		}
 	}
-	return ids, rows.Err()
+	err = rows.Err()
+	rows.Close()
+	if err != nil {
+		return nil, err
+	}
+	for _, domainID := range inbound {
+		db.bumpUsage(ctx, domainID, now, "expired", 0)
+	}
+	return ids, nil
 }
 
 func (db *DB) ReleaseOrphanedClaims(ctx context.Context, olderThan time.Time) (int64, error) {
@@ -307,22 +374,12 @@ type ListFilter struct {
 	Limit       int
 	Offset      int
 	Quarantined int
+	Search      string
 }
 
-func (db *DB) ListMessages(ctx context.Context, f ListFilter) ([]*Message, error) {
-	if f.Limit <= 0 || f.Limit > 500 {
-		f.Limit = 100
-	}
+func (f ListFilter) where() (string, []any) {
 	var args []any
-	query := `
-		SELECT id, domain_id, envelope_from, envelope_to, subject, size_bytes,
-		       received_at, expires_at, status, attempts, next_retry_at,
-		       last_error, delivered_at, remote_addr, direction,
-		       spam_score, spam_action, quarantined_at, quarantine_reason,
-		          auth_results, sender_authenticated, malware_scan
-		FROM queue
-		WHERE 1=1`
-
+	query := ` WHERE 1=1`
 	if f.Status != "" {
 		query += ` AND status = ?`
 		args = append(args, string(f.Status))
@@ -349,6 +406,58 @@ func (db *DB) ListMessages(ctx context.Context, f ListFilter) ([]*Message, error
 	} else if f.Quarantined == -1 {
 		query += ` AND quarantined_at IS NULL`
 	}
+	if term := strings.TrimSpace(f.Search); term != "" {
+		like := "%" + likeEscaper.Replace(strings.ToLower(term)) + "%"
+		query += ` AND (lower(id) LIKE ? ESCAPE '\' OR lower(envelope_from) LIKE ? ESCAPE '\'
+			OR lower(envelope_to) LIKE ? ESCAPE '\' OR lower(subject) LIKE ? ESCAPE '\'
+			OR lower(remote_addr) LIKE ? ESCAPE '\')`
+		args = append(args, like, like, like, like, like)
+	}
+	return query, args
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func (db *DB) CountMessages(ctx context.Context, f ListFilter) (int64, error) {
+	where, args := f.where()
+	var n int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM queue`+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count messages: %w", err)
+	}
+	return n, nil
+}
+
+func (db *DB) MatchingMessageIDs(ctx context.Context, f ListFilter, max int) ([]string, error) {
+	where, args := f.where()
+	args = append(args, max)
+	rows, err := db.QueryContext(ctx, `SELECT id FROM queue`+where+` ORDER BY received_at LIMIT ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: matching messages: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (db *DB) ListMessages(ctx context.Context, f ListFilter) ([]*Message, error) {
+	if f.Limit <= 0 || f.Limit > 500 {
+		f.Limit = 100
+	}
+	where, args := f.where()
+	query := `
+		SELECT id, domain_id, envelope_from, envelope_to, subject, size_bytes,
+		       received_at, expires_at, status, attempts, next_retry_at,
+		       last_error, delivered_at, remote_addr, direction,
+		       spam_score, spam_action, quarantined_at, quarantine_reason,
+		          auth_results, sender_authenticated, malware_scan
+		FROM queue` + where
 	query += ` ORDER BY received_at DESC LIMIT ? OFFSET ?`
 	args = append(args, f.Limit, f.Offset)
 

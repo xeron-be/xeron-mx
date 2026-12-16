@@ -99,6 +99,25 @@ const EVENT_KEYS: Record<string, TranslationKey> = {
     sending_reputation_warning: "ev.sending_reputation_warning",
     sending_suspended: "ev.sending_suspended",
     sending_resumed: "ev.sending_resumed",
+    outage_report: "ev.outage_report",
+    admin_bulk_action: "ev.admin_bulk_action",
+    recipients_synced: "ev.recipients_synced",
+    recipients_sync_failed: "ev.recipients_sync_failed",
+    recipient_source_set: "ev.recipient_source_set",
+    recipient_source_deleted: "ev.recipient_source_deleted",
+    webauthn_key_added: "ev.webauthn_key_added",
+    webauthn_key_removed: "ev.webauthn_key_removed",
+    domain_flushed: "ev.domain_flushed",
+    replicas_taken_over: "ev.replicas_taken_over",
+    mail_handed_over: "ev.mail_handed_over",
+    emergency_access: "ev.emergency_access",
+    emergency_access_set: "ev.emergency_access_set",
+    emergency_link_created: "ev.emergency_link_created",
+    emergency_link_revoked: "ev.emergency_link_revoked",
+    status_page_set: "ev.status_page_set",
+    status_page_deleted: "ev.status_page_deleted",
+    flush_token_created: "ev.flush_token_created",
+    flush_token_deleted: "ev.flush_token_deleted",
 };
 
 export function eventLabel(type: string): string {
@@ -115,8 +134,12 @@ export function eventTone(type: string): "ok" | "warn" | "bad" | "mute" {
     if (type === "queue_full" || type === "mail_deferred" || type === "login_failed") return "warn";
     if (type === "mail_quarantined" || type === "mail_rejected") return "warn";
     if (type === "totp_disabled" || type === "totp_reset" || type === "totp_recovery_code_used") return "warn";
-    if (type === "totp_enabled") return "ok";
+    if (type === "totp_enabled" || type === "webauthn_key_added" || type === "outage_report") return "ok";
+    if (type === "webauthn_key_removed" || type === "recipients_sync_failed") return "warn";
     if (type === "mail_released") return "ok";
+    if (type === "replicas_taken_over" || type === "emergency_access" || type === "emergency_access_set") return "warn";
+    if (type === "emergency_link_created") return "warn";
+    if (type === "mail_handed_over" || type === "domain_flushed") return "ok";
     if (type === "primary_up" || type === "mail_delivered") return "ok";
     return "mute";
 }

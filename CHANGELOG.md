@@ -6,6 +6,118 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-16
+
+### Security
+
+- Built with Go 1.26.12, golang.org/x/net v0.64.0 and go-jose v4.1.6, which fix
+  excessive CPU use in HTTP/2 trailers and IDNA handling, HTTP/2 connections
+  pooled under the wrong authority behind an HTTPS proxy, and panics or stack
+  exhaustion while verifying OIDC tokens (GO-2026-7052, GO-2026-7051,
+  GO-2026-7049, GO-2026-6813, GO-2026-6812, GO-2026-6810). CI and release
+  builds now take the Go version from `go.mod`.
+- Inbound SMTP could be made to exhaust memory without authentication: after a
+  `BDAT` chunk that was not the last, go-smtp v0.25.0 read the next line with
+  no length limit (GO-2026-7029). go-smtp is now v0.25.1
+- Behind a TLS reverse proxy, such as the Helm ingress, the session and SSO
+  cookies were set without `Secure` and no HSTS was sent. An `https://`
+  `http.base_url` now marks them Secure and enables HSTS, and the chart builds
+  the base URL from `ui.ingress.host` when it is not set
+- Without `metrics.token`, `/metrics` was reachable through the ingress and
+  listed every domain on the node. A request carrying forwarding headers now
+  gets a 404 unless a token is set
+- Behind a reverse proxy, every client shared the proxy's address, so ten wrong
+  passwords from anyone blocked password login for everyone. The new
+  `http.trusted_proxies` setting takes the client address from
+  `X-Forwarded-For` sent by those proxies; the chart trusts the private ranges
+  when the ingress is enabled
+- Builds use Go 1.26 instead of 1.25, which no longer receives security fixes,
+  and `golang.org/x/net` is v0.60.0. CI now runs `govulncheck`
+
+### Changed
+
+- Health probes slow down to `health.idle_interval` (2 minutes) while the
+  primary is up and no mail is waiting for it, and stay at `health.interval`
+  otherwise. A delivery or a recipient check that reaches the primary counts as
+  a probe, and mail arriving at the backup MX while the primary is thought up
+  probes it at once. Frequent probes had a primary (Poste.io) block the node's
+  address as a scanner. Set `idle_interval: 0s` for the previous behaviour
+- The DNS guide names the domain's own MX name when it has one, with a CNAME to
+  the node, and keeps the node's name for the PTR and `smtp.hostname`
+- Resetting an account's second factor also removes its security keys
+- The schema is now v14; the upgrade from v12 or v13 runs at startup and
+  changes nothing for existing domains
+- The dashboard no longer reports quarantined mail as "still queued" while
+  every primary is up; it says how many messages wait in quarantine instead
+
+### Added
+
+- Outage history: every period the primary was down is recorded, each domain
+  shows its availability over 30 days and its outages with the mail held,
+  delivered and still waiting (`GET /api/v1/domains/:id/outages`,
+  `xeronmxctl domains outages`). Once the primary is back and its mail
+  delivered (or after `alerts.report_max_wait`), an outage report goes to the
+  alert channels, event webhooks (`outage_report`) and the domain's own report
+  addresses (`report_to`, through `alerts.email`)
+- Several primaries per domain (`fallback_hosts`, up to five, `host` or
+  `host:port`), tried in order for delivery, probes and recipient checks
+- Per-domain `accept_mode: outage`: while the primary answers, recipients get
+  `451 4.4.5`, so spam aimed straight at the backup MX gets nothing
+- Per-domain recipient verification with the primary (`verify_recipients`,
+  `smtp.recipient_verification`): unknown addresses are refused with
+  `550 5.1.1`, answers are cached and used during outages, and callouts are
+  capped per domain and minute
+- Known recipients synced from Mailcow, Poste.io, Stalwart (1.x JMAP management, 0.x REST) or a URL
+  (`/api/v1/domains/:id/recipient-source`, `xeronmxctl domains source`), every
+  `smtp.recipient_sync_interval`; a failed or empty read keeps the list
+- Queue search (`?q=` on sender, recipients, subject, id and client address,
+  with the total count) and bulk retry, release and delete by ids or by filter
+  (`POST /api/v1/queue/bulk`, `xeronmxctl queue bulk`), audited as one action
+- MTA-STS and TLS-RPT check per domain (`GET /api/v1/domains/:id/mta-sts`),
+  with a suggested policy that lists the backup MX
+- Direct delivery honours the destination's MTA-STS policy
+  (`outbound.mta_sts`, on) and, with a DNSSEC-validating resolver, DANE
+  (`outbound.dane`, off)
+- A node-wide ARC key (`arc.domain`, `/api/v1/arc`, `xeronmxctl arc`) that
+  seals mail for domains without a DKIM key of their own
+- Security keys and passkeys (WebAuthn) as a second factor, and
+  `http.require_admin_2fa` to make a second factor mandatory for
+  administrators; `xeronmxctl users list` and `users reset-totp`
+- White-label MX names per domain (`mx_hostname`), with an ACME certificate per
+  name served by SNI
+- `xeronmxctl domains set` to change a domain's settings
+- CI drills for a full disk (`452`, then recovery), an upgrade from the
+  previous release with mail queued, and a restore from a snapshot, the spool
+  and `master.key` (`make drill-extra`)
+- Replication of held mail to a second node (`cluster.replication`): each
+  accepted message is copied to another node before `250`; the copy is dropped
+  once the original is delivered, and delivered by that node if the first stays
+  silent for `takeover_after` (30m), after which the returning node does not
+  send it again. `required: true` answers `451` when no node took the copy.
+  Status in the panel's *Cluster* page and `GET /api/v1/cluster/replication`
+- Deliver held mail now: `POST /api/v1/domains/:id/flush`,
+  `xeronmxctl domains flush`, and a secret per-domain flush URL the primary can
+  call when it comes back (`/flush/:token`, `xeronmxctl domains flush-url`), in
+  place of SMTP `ETRN`
+- A public status page per domain (`/status/:token`), in five languages: the
+  primary's state, the mail kept meanwhile, 90 daily bars of availability with
+  the downtime of each day on hover, and the past incidents; also as JSON. It
+  credits XeronMX and Xeron in its footer
+- Usage per domain and day (received, bytes, delivered, failed, expired, sent,
+  peak held, outage time) in the panel's *Usage* page, `GET /api/v1/usage`,
+  `GET /api/v1/domains/:id/usage` (JSON or CSV) and `xeronmxctl usage`
+- Emergency read access, off by default per domain: an administrator creates a
+  link (72 hours at most) that shows one recipient the mail held for them, as
+  text with attachments to download; every access is recorded, and links can
+  be revoked
+- Browser tests of the admin panel with Playwright, run in CI against the real
+  daemon
+- Metrics: `xeronmx_deferred_primary_up_total`, `xeronmx_recipient_checks_total`,
+  `xeronmx_recipients_unknown_total`, `xeronmx_recipient_check_limited_total`,
+  `xeronmx_replicas_sent_total`, `xeronmx_replicas_failed_total`,
+  `xeronmx_replicas_promoted_total`, `xeronmx_flush_requests_total`,
+  `xeronmx_emergency_reads_total`
+
 ## [1.1.0] - 2026-11-10
 
 ### Changed
@@ -731,6 +843,7 @@ otherwise take for an accident.
   the load balancer's address for every sender; configure the PROXY protocol
   (`smtp.proxyProtocolTrusted`) with such a balancer
 
-[Unreleased]: https://github.com/xeron-be/xeron-mx/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/xeron-be/xeron-mx/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/xeron-be/xeron-mx/releases/tag/v1.2.0
 [1.1.0]: https://github.com/xeron-be/xeron-mx/releases/tag/v1.1.0
 [1.0.0]: https://github.com/xeron-be/xeron-mx/releases/tag/v1.0.0

@@ -195,7 +195,7 @@ func TestNewRejectsNoDomains(t *testing.T) {
 }
 
 func TestHostPolicyIgnoresThePort(t *testing.T) {
-	policy := hostPolicy([]string{"mx2.example.com", "mail.example.com"})
+	policy := hostPolicy([]string{"mx2.example.com", "mail.example.com"}, nil)
 	ctx := context.Background()
 
 	for _, host := range []string{

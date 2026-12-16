@@ -23,6 +23,7 @@ import (
 	"github.com/xeron-be/xeron-mx/internal/clamav"
 	"github.com/xeron-be/xeron-mx/internal/cluster"
 	"github.com/xeron-be/xeron-mx/internal/config"
+	"github.com/xeron-be/xeron-mx/internal/dane"
 	"github.com/xeron-be/xeron-mx/internal/diskguard"
 	"github.com/xeron-be/xeron-mx/internal/dnsbl"
 	"github.com/xeron-be/xeron-mx/internal/filter"
@@ -30,14 +31,18 @@ import (
 	"github.com/xeron-be/xeron-mx/internal/mailutil"
 	"github.com/xeron-be/xeron-mx/internal/maintenance"
 	"github.com/xeron-be/xeron-mx/internal/metrics"
+	"github.com/xeron-be/xeron-mx/internal/mtasts"
 	"github.com/xeron-be/xeron-mx/internal/oidc"
 	"github.com/xeron-be/xeron-mx/internal/proxy"
+	"github.com/xeron-be/xeron-mx/internal/recipsync"
+	"github.com/xeron-be/xeron-mx/internal/replica"
 	"github.com/xeron-be/xeron-mx/internal/sender"
 	"github.com/xeron-be/xeron-mx/internal/ses"
 	"github.com/xeron-be/xeron-mx/internal/smtpd"
 	"github.com/xeron-be/xeron-mx/internal/spam"
 	"github.com/xeron-be/xeron-mx/internal/store"
 	"github.com/xeron-be/xeron-mx/internal/submission"
+	"github.com/xeron-be/xeron-mx/internal/verify"
 	"github.com/xeron-be/xeron-mx/internal/version"
 	"github.com/xeron-be/xeron-mx/internal/webhook"
 )
@@ -190,8 +195,34 @@ func run() error {
 	smtpSrv.SetMaintenance(maintMgr)
 	smtpSrv.SetDiskGuard(cfg.SpoolDir(), cfg.Queue.MinFreeDiskBytes, diskguard.DefaultCheck)
 	checker := health.New(cfg.Health, cfg.Queue.AllowPrivateDestinations, db, log.With("component", "health"), notifier, wake, counters)
+	verifier := verify.New(cfg.SMTP.RecipientVerification, cfg.Queue.AllowPrivateDestinations, db,
+		log.With("component", "recipient-verify"), counters)
+	verifier.SetObserver(checker)
+	smtpSrv.SetVerifier(verifier)
+	smtpSrv.SetRechecker(checker)
+	smtpSrv.SetProbeInterval(max(cfg.Health.Interval, cfg.Health.IdleInterval))
 	deliverer := sender.New(cfg.Queue, db, blobs, log.With("component", "sender"),
 		notifier, wake, counters, cfg.Outbound, cfg.SMTP.Hostname)
+	deliverer.SetObserver(checker)
+	deliverer.SetARCDomain(cfg.ARC.Domain)
+	if cfg.Outbound.MTASTS {
+		deliverer.SetMTASTS(mtasts.NewCache(mtasts.NewFetcher()))
+	}
+	if cfg.Outbound.DANE.Enabled {
+		deliverer.SetDANE(&dane.Resolver{Server: cfg.Outbound.DANE.Resolver})
+		log.Info("dane enabled for direct delivery", "resolver", cfg.Outbound.DANE.Resolver)
+	}
+	apiSrv.SetARCDomain(cfg.ARC.Domain)
+	recipSync := recipsync.NewSyncer(db, blobs, log.With("component", "recipient-sync"), notifier, cfg.SMTP.RecipientSyncInterval)
+	apiSrv.SetRecipientSync(recipSync)
+	reporter := health.NewReporter(db, log.With("component", "outage-report"), notifier, cfg.Alerts.ReportMaxWait)
+	apiSrv.SetDelivery(checker, wake, counters)
+	replicas := replica.New(cfg.Cluster, nodeID, node.HealthyWithin(), db, blobs,
+		log.With("component", "replication"), counters, notifier, wake)
+	apiSrv.SetReplication(replicas)
+	if replicas.Enabled() {
+		smtpSrv.SetReplicator(replicas)
+	}
 
 	var submissionSrv *submission.Server
 	if cfg.Outbound.Enabled {
@@ -215,6 +246,19 @@ func run() error {
 		}
 		apiSrv.SetTLSConfig(mgr.TLSConfig())
 		apiSrv.SetCertificateReporter(mgr)
+		mgr.SetExtraNames(func(ctx context.Context) []string {
+			domains, err := db.ListDomains(ctx)
+			if err != nil {
+				return nil
+			}
+			var names []string
+			for _, d := range domains {
+				if d.Enabled && d.MXHostname != "" {
+					names = append(names, d.MXHostname)
+				}
+			}
+			return names
+		})
 		smtpSrv.SetTLSConfig(mgr.SMTPTLSConfig())
 		if submissionSrv != nil {
 
@@ -311,6 +355,12 @@ func run() error {
 		node.Run(ctx)
 	}()
 
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		replicas.Run(ctx)
+	}()
+
 	backups := backup.New(cfg.Backup, cfg.BackupDir(), db, log.With("component", "backup"))
 	wg.Add(1)
 	go func() {
@@ -322,6 +372,24 @@ func run() error {
 	go func() {
 		defer wg.Done()
 		checker.Run(ctx)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		reporter.Run(ctx)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		verifier.Run(ctx)
+	}()
+
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		recipSync.Run(ctx)
 	}()
 
 	if sesMgr != nil {
@@ -338,6 +406,8 @@ func run() error {
 			reputation.Run(ctx)
 		}()
 	}
+
+	replicas.ReclaimAtStartup(ctx)
 
 	wg.Add(1)
 	go func() {

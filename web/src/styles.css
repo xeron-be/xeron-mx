@@ -245,8 +245,6 @@ label { display: block; font-size: 0.85rem; font-weight: 550; margin-bottom: 0.3
 .account-part > h3 + .hint { margin-top: -0.5rem; margin-bottom: 0.75rem; }
 .hint { font-size: 0.8rem; color: var(--muted); margin-top: 0.3rem; }
 
-/* Checkboxes and radios are not text fields: the width and padding below would
-   stretch each one across its whole grid cell and push its label away from it. */
 input[type="checkbox"], input[type="radio"] {
     width: auto;
     padding: 0;
@@ -477,11 +475,6 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
     border: 0;
 }
 
-/* Classes the pages have referenced since v0.2 without ever having a rule.
-   They rendered as browser defaults, which looked like an intentionally plain
-   form rather than a missing stylesheet — the kind of gap that is invisible
-   until someone compares two screens. */
-
 .section-head {
     display: flex;
     align-items: flex-start;
@@ -520,8 +513,6 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
     margin-top: 0.15rem;
 }
 
-/* Long values — URLs, hashes, error strings — must wrap inside their cell
-   rather than forcing the whole table sideways. */
 .break {
     overflow-wrap: anywhere;
     word-break: break-word;
@@ -542,8 +533,6 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
     gap: 0.45rem;
     font-size: 0.83rem;
     font-weight: 400;
-    /* label is display:block with a bottom margin further up; neither is wanted
-       for a checkbox sitting in a grid. */
     margin-bottom: 0;
     cursor: pointer;
 }
@@ -552,8 +541,6 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
 
 .checkbox span {
     font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-    /* break-word, not anywhere: an event type should wrap between words rather
-       than be split down the middle of one. */
     overflow-wrap: break-word;
 }
 
@@ -566,8 +553,6 @@ button:disabled { opacity: 0.55; cursor: not-allowed; }
     margin-top: 0.8rem;
 }
 
-/* A secret shown exactly once. It has to be selectable in full, so it wraps
-   instead of being clipped — a truncated token copies as a broken token. */
 .secret {
     display: block;
     margin-top: 0.5rem;

@@ -1,36 +1,29 @@
 # Contributing to XeronMX
 
-Thanks for your interest. Issues, bug reports, and pull requests are welcome.
+XeronMX is written and maintained by a single author and **does not accept outside code contributions**. Pull requests are closed without review, however small.
 
-## Sign your commits (DCO)
+This is not about the quality of the changes. XeronMX is source-available under the [PolyForm Noncommercial License 1.0.0](LICENSE), and commercial use is licensed separately by the author. Code written by someone else stays theirs: every outside change would need a copyright agreement before it could be offered under a commercial licence. Keeping the code single-authored keeps that simple.
 
-Every commit must carry a `Signed-off-by` line. This line confirms that you wrote the patch or hold the right to submit it under the project's licence, following the [Developer Certificate of Origin](https://developercertificate.org/) used by the Linux kernel.
+## What is welcome
 
-Git adds this line automatically when using the `-s` flag:
+- **Bug reports.** Open an issue with the version or commit, what you did, what you expected and what happened. Logs and the relevant part of your configuration help, with secrets removed.
+- **Suggestions.** Open an issue describing the problem you want solved. If it fits the project, it will be implemented by the author.
+- **Security reports.** Not through public issues: follow [SECURITY.md](SECURITY.md).
 
-```bash
-git commit -s -m "fix retry backoff on first attempt"
-```
+Please do not attach patches or diffs to issues: describe the problem instead.
 
-There is no CLA to sign, no copyright assignment, and no third-party account required.
+## Forks
 
-## Before opening a pull request
+The licence lets you change XeronMX and share your changes for any noncommercial purpose, so you may fork it for your own use. Changes made in a fork are not merged back.
 
-Run the automated test suite locally:
+## Building and testing
 
 ```bash
 make check     # runs gofmt, go vet, and the full test suite with -race
 make ui-test   # the admin UI's tests (needs Node and `npm ci` in web/)
 ```
 
-`make ui-test` also checks that every API error code and event type the Go code emits has a label in the UI, so run it after adding either.
-
-Key guidelines for contributions:
-
-- **Comments explain why, not what.** The code demonstrates what it does. A comment earns its place by recording a non-obvious design decision, a protocol constraint, or a pitfall.
-- **New behavior requires tests.** Provide thorough unit and integration coverage, especially in `internal/smtpd`, `internal/store`, and `internal/blob`.
-- **No unnecessary dependencies.** Dependencies introduce maintenance overhead and security attack surface for mail infrastructure.
-- **Use `modernc.org/sqlite`, not `mattn/go-sqlite3`.** The pure-Go driver keeps the binary static and the container image minimal. Avoid introducing CGO dependencies.
+`make ui-test` also checks that every API error code and event type the Go code emits has a label in the UI.
 
 ## Releases
 
@@ -58,4 +51,4 @@ Do not report security vulnerabilities through public GitHub issues. Please foll
 
 ## Licence
 
-XeronMX is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE): free for noncommercial use, with commercial use licensed separately by the author. All contributions are accepted under this licence. Releases up to and including 1.0.0 were published under the AGPL-3.0.
+XeronMX is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE): free for noncommercial use, with commercial use licensed separately by the author. Releases up to and including 1.0.0 were published under the AGPL-3.0.
