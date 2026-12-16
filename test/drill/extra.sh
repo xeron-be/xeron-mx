@@ -13,8 +13,14 @@ new_binary="$(cd ../.. && pwd)/bin/xeronmx"
 step() { printf '\n== %s\n' "$*"; }
 fail() { printf 'DRILL FAILED: %s\n' "$*" >&2; compose logs --tail 80 >&2 || true; exit 1; }
 
+drop_restore() {
+  [ -d "$work/restore" ] || return 0
+  docker run --rm -v "$work":/w debian:trixie-slim rm -rf /w/restore >/dev/null 2>&1 || true
+}
+
 cleanup() {
   compose down -v --remove-orphans >/dev/null 2>&1 || true
+  drop_restore
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -152,6 +158,7 @@ scenario_restore() {
   compose down -v
   compose create
   docker run --rm -v xeronmx-drill_spool:/data -v "$work/restore":/in debian:trixie-slim sh -c 'cp -a /in/. /data/'
+  drop_restore
   compose start
   wait_for "the restored API" 60 curl -sf "$api/setup"
   [ "$(pending)" = 10 ] || fail "the restore lost messages: $(pending) held"

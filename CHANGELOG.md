@@ -10,6 +10,12 @@ All notable changes to this project are documented here. The format follows
 
 ### Security
 
+- Built with Go 1.26.12, golang.org/x/net v0.64.0 and go-jose v4.1.6, which fix
+  excessive CPU use in HTTP/2 trailers and IDNA handling, HTTP/2 connections
+  pooled under the wrong authority behind an HTTPS proxy, and panics or stack
+  exhaustion while verifying OIDC tokens (GO-2026-7052, GO-2026-7051,
+  GO-2026-7049, GO-2026-6813, GO-2026-6812, GO-2026-6810). CI and release
+  builds now take the Go version from `go.mod`.
 - Inbound SMTP could be made to exhaust memory without authentication: after a
   `BDAT` chunk that was not the last, go-smtp v0.25.0 read the next line with
   no length limit (GO-2026-7029). go-smtp is now v0.25.1
