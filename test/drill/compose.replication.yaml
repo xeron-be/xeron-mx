@@ -18,6 +18,8 @@ services:
     build:
       context: .
       dockerfile: Dockerfile.mailhost
+      args:
+        IMAGE_REGISTRY: ${IMAGE_REGISTRY:-docker.io/library}
     hostname: mailhost.example.test
 
   node-a:
