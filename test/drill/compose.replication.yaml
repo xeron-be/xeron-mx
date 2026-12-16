@@ -1,7 +1,7 @@
 name: xeronmx-replication
 
 x-node: &node
-  image: debian:trixie-slim
+  image: ${IMAGE_REGISTRY:-docker.io/library}/debian:trixie-slim
   command: ["/usr/local/bin/xeronmx", "-config", "/etc/xeronmx/xeronmx.yaml"]
   environment: &env
     XERONMX_CLUSTER_ENABLED: "true"

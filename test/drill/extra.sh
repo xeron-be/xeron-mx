@@ -4,6 +4,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 work="$(mktemp -d)"
 api="http://127.0.0.1:8088/api/v1"
+base_image="${IMAGE_REGISTRY:-docker.io/library}/debian:trixie-slim"
 files=(-f compose.yaml)
 compose() { docker compose "${files[@]}" "$@"; }
 py() { if command -v python3 >/dev/null 2>&1; then python3 "$@"; else python "$@"; fi; }
@@ -15,7 +16,7 @@ fail() { printf 'DRILL FAILED: %s\n' "$*" >&2; compose logs --tail 80 >&2 || tru
 
 drop_restore() {
   [ -d "$work/restore" ] || return 0
-  docker run --rm -v "$work":/w debian:trixie-slim rm -rf /w/restore >/dev/null 2>&1 || true
+  docker run --rm -v "$work":/w "$base_image" rm -rf /w/restore >/dev/null 2>&1 || true
 }
 
 cleanup() {
@@ -148,7 +149,7 @@ scenario_restore() {
   hold 10
   sleep 5
   compose stop xeronmx
-  docker run --rm -v xeronmx-drill_spool:/data -v "$work":/out debian:trixie-slim sh -c '
+  docker run --rm -v xeronmx-drill_spool:/data -v "$work":/out "$base_image" sh -c '
     set -e
     snap="$(ls -1 /data/backups/xeronmx-*.db | sort | tail -n 1)"
     mkdir -p /out/restore
@@ -157,7 +158,7 @@ scenario_restore() {
     cp -a /data/master.key /out/restore/master.key'
   compose down -v
   compose create
-  docker run --rm -v xeronmx-drill_spool:/data -v "$work/restore":/in debian:trixie-slim sh -c 'cp -a /in/. /data/'
+  docker run --rm -v xeronmx-drill_spool:/data -v "$work/restore":/in "$base_image" sh -c 'cp -a /in/. /data/'
   drop_restore
   compose start
   wait_for "the restored API" 60 curl -sf "$api/setup"
