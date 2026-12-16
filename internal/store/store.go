@@ -48,7 +48,10 @@ var schemaV11SQL string
 //go:embed schema_v12.sql
 var schemaV12SQL string
 
-const schemaVersion = 12
+//go:embed schema_v13.sql
+var schemaV13SQL string
+
+const schemaVersion = 13
 
 type DB struct {
 	*sql.DB
@@ -168,6 +171,11 @@ func (db *DB) migrate(ctx context.Context) error {
 			return fmt.Errorf("store: apply schema v12: %w", err)
 		}
 	}
+	if current < 13 {
+		if _, err := tx.ExecContext(ctx, schemaV13SQL); err != nil {
+			return fmt.Errorf("store: apply schema v13: %w", err)
+		}
+	}
 
 	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", schemaVersion)); err != nil {
 		return fmt.Errorf("store: set user_version: %w", err)
@@ -194,6 +202,31 @@ type Domain struct {
 	Enabled          bool
 	CreatedAt        time.Time
 	UpdatedAt        time.Time
+
+	FallbackHosts    []string
+	ProbeInterval    *int
+	AcceptMode       string
+	VerifyRecipients bool
+	MXHostname       string
+	ReportTo         []string
+}
+
+const (
+	AcceptAlways = "always"
+	AcceptOutage = "outage"
+)
+
+func (d *Domain) Hosts() []string {
+	out := make([]string, 0, 1+len(d.FallbackHosts))
+	if d.PrimaryHost != "" {
+		out = append(out, d.PrimaryHost)
+	}
+	for _, h := range d.FallbackHosts {
+		if h != "" {
+			out = append(out, h)
+		}
+	}
+	return out
 }
 
 type Message struct {

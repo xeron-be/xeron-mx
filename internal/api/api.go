@@ -25,19 +25,26 @@ import (
 	"github.com/xeron-be/xeron-mx/internal/filter"
 	"github.com/xeron-be/xeron-mx/internal/maintenance"
 	"github.com/xeron-be/xeron-mx/internal/metrics"
+	"github.com/xeron-be/xeron-mx/internal/mtasts"
 	"github.com/xeron-be/xeron-mx/internal/oidc"
 	"github.com/xeron-be/xeron-mx/internal/proxy"
 	"github.com/xeron-be/xeron-mx/internal/ratelimit"
+	"github.com/xeron-be/xeron-mx/internal/recipsync"
 	"github.com/xeron-be/xeron-mx/internal/ses"
 	"github.com/xeron-be/xeron-mx/internal/spam"
 	"github.com/xeron-be/xeron-mx/internal/store"
 	"github.com/xeron-be/xeron-mx/internal/ui"
+	"github.com/xeron-be/xeron-mx/internal/webauthn"
 	"github.com/xeron-be/xeron-mx/internal/webhook"
 )
 
 const sessionCookie = "xeronmx_session"
 
 type Server struct {
+	arcDomain  string
+	stsFetcher *mtasts.Fetcher
+	recipSync  *recipsync.Syncer
+
 	cfg      config.HTTPConfig
 	smtp     config.SMTPConfig
 	queue    config.QueueConfig
@@ -47,8 +54,10 @@ type Server struct {
 	log      *slog.Logger
 	hub      *Hub
 	limiter  *ratelimit.Limiter
-	metrics  *metrics.Collector
-	proxies  []*net.IPNet
+
+	challenges *webauthn.Challenges
+	metrics    *metrics.Collector
+	proxies    []*net.IPNet
 
 	maintenance *maintenance.Manager
 	diskPath    string
@@ -81,6 +90,8 @@ func New(cfg config.HTTPConfig, smtpCfg config.SMTPConfig, queueCfg config.Queue
 		hub:     NewHub(),
 		limiter: ratelimit.New(loginMaxTries, loginWindow),
 		metrics: collector,
+
+		challenges: webauthn.NewChallenges(),
 	}
 	if trusted, err := proxy.ParseTrusted(cfg.TrustedProxies); err == nil {
 		s.proxies = trusted
@@ -148,6 +159,10 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("POST /api/v1/auth/totp/enable", s.authed(s.handleTOTPEnable))
 	mux.HandleFunc("POST /api/v1/auth/totp/disable", s.authed(s.handleTOTPDisable))
 	mux.HandleFunc("POST /api/v1/auth/totp/recovery-codes", s.authed(s.handleTOTPRecoveryCodes))
+	mux.HandleFunc("GET /api/v1/auth/webauthn", s.authed(s.handleListWebAuthn))
+	mux.HandleFunc("POST /api/v1/auth/webauthn/register/begin", s.authed(s.handleWebAuthnRegisterBegin))
+	mux.HandleFunc("POST /api/v1/auth/webauthn/register/finish", s.authed(s.handleWebAuthnRegisterFinish))
+	mux.HandleFunc("DELETE /api/v1/auth/webauthn/{id}", s.authed(s.handleDeleteWebAuthn))
 
 	mux.HandleFunc("GET /api/v1/status", s.authed(s.handleStatus))
 	mux.HandleFunc("GET /api/v1/domains", s.authed(s.handleListDomains))
@@ -155,6 +170,13 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /api/v1/domains/{id}/dns", s.authed(s.handleDomainDNS))
 	mux.HandleFunc("GET /api/v1/domains/{id}/recipients", s.authed(s.handleGetRecipients))
 	mux.HandleFunc("PUT /api/v1/domains/{id}/recipients", s.admin(s.handleSetRecipients))
+	mux.HandleFunc("GET /api/v1/domains/{id}/outages", s.authed(s.handleListOutages))
+	mux.HandleFunc("GET /api/v1/domains/{id}/mta-sts", s.authed(s.handleCheckMTASTS))
+	mux.HandleFunc("GET /api/v1/domains/{id}/recipient-source", s.authed(s.handleGetRecipientSource))
+	mux.HandleFunc("PUT /api/v1/domains/{id}/recipient-source", s.admin(s.handleSetRecipientSource))
+	mux.HandleFunc("DELETE /api/v1/domains/{id}/recipient-source", s.admin(s.handleDeleteRecipientSource))
+	mux.HandleFunc("POST /api/v1/domains/{id}/recipient-source/sync", s.admin(s.handleSyncRecipientSource))
+	mux.HandleFunc("DELETE /api/v1/domains/{id}/recipient-checks", s.operator(s.handleClearRecipientChecks))
 	mux.HandleFunc("GET /api/v1/queue", s.authed(s.handleListQueue))
 	mux.HandleFunc("GET /api/v1/queue/{id}", s.authed(s.handleGetMessage))
 	mux.HandleFunc("GET /api/v1/events", s.authed(s.handleListEvents))
@@ -169,6 +191,7 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("PATCH /api/v1/smtp-users/{id}", s.admin(s.handleUpdateSMTPUser))
 	mux.HandleFunc("DELETE /api/v1/smtp-users/{id}", s.admin(s.handleDeleteSMTPUser))
 	mux.HandleFunc("POST /api/v1/queue/{id}/retry", s.operator(s.handleRetryMessage))
+	mux.HandleFunc("POST /api/v1/queue/bulk", s.operator(s.handleBulkQueue))
 	mux.HandleFunc("DELETE /api/v1/queue/{id}", s.operator(s.handleDeleteMessage))
 
 	mux.HandleFunc("GET /api/v1/queue/{id}/raw", s.operator(s.handleRawMessage))
@@ -190,6 +213,12 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("GET /api/v1/domains/{id}/dmarc", s.authed(s.handleGetDMARC))
 	mux.HandleFunc("POST /api/v1/domains/{id}/dmarc/check", s.authed(s.handleCheckDMARC))
+
+	mux.HandleFunc("GET /api/v1/arc", s.fleetWide(s.handleGetARC))
+	mux.HandleFunc("POST /api/v1/arc", s.admin(s.handleCreateARC))
+	mux.HandleFunc("PATCH /api/v1/arc", s.admin(s.handleUpdateARC))
+	mux.HandleFunc("DELETE /api/v1/arc", s.admin(s.handleDeleteARC))
+	mux.HandleFunc("POST /api/v1/arc/check", s.fleetWide(s.handleCheckARC))
 
 	mux.HandleFunc("GET /api/v1/routes", s.fleetWide(s.handleListRoutes))
 	mux.HandleFunc("POST /api/v1/routes", s.admin(s.handleCreateRoute))
@@ -326,6 +355,10 @@ func (s *Server) authed(next http.HandlerFunc) http.HandlerFunc {
 
 			s.clearSessionCookie(w)
 			s.fail(w, r, http.StatusUnauthorized, ErrAuthRequired)
+			return
+		}
+		if s.mustSetUp2FA(r, user) {
+			s.fail(w, r, http.StatusForbidden, ErrSecondFactorSetupRequired)
 			return
 		}
 		next(w, r.WithContext(context.WithValue(r.Context(), userKey, user)))

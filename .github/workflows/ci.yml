@@ -92,6 +92,25 @@ jobs:
       - name: Run the drill
         run: bash test/drill/run.sh
 
+  drill-extra:
+    name: Disk full, upgrade and restore drills
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version: "1.26"
+          cache: true
+
+      - name: Install swaks
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq swaks
+
+      - name: Run the drills
+        run: make drill-extra
+
   docker:
     name: Docker image builds
     if: github.event_name == 'pull_request'

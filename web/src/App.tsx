@@ -70,6 +70,13 @@ export function App() {
     }, [user, refresh]);
 
     useEffect(() => {
+        if (user?.second_factor_setup_required) setTab("settings");
+        const toSettings = () => setTab("settings");
+        window.addEventListener("xeronmx:second-factor-setup", toSettings);
+        return () => window.removeEventListener("xeronmx:second-factor-setup", toSettings);
+    }, [user]);
+
+    useEffect(() => {
         if (!user) return;
         api.cluster()
             .then((c) => setClustered(c.enabled))

@@ -31,6 +31,8 @@ type Alert struct {
 	Host     string         `json:"host"`
 	At       time.Time      `json:"at"`
 	Data     map[string]any `json:"data,omitempty"`
+
+	To []string `json:"-"`
 }
 
 type Alerter struct {
@@ -81,6 +83,8 @@ func (a *Alerter) Notify(event string, payload map[string]any) {
 	}
 
 	switch event {
+	case store.EventOutageReport:
+		a.outageReport(payload)
 	case store.EventPrimaryDown:
 		a.primaryDown(payload)
 	case store.EventPrimaryUp:
@@ -277,6 +281,81 @@ func (a *Alerter) primaryUp(payload map[string]any) {
 	})
 }
 
+func (a *Alerter) outageReport(payload map[string]any) {
+	if !a.cfg.OutageReport {
+		return
+	}
+	domain, _ := payload["domain"].(string)
+	data := map[string]any{}
+	var to []string
+	for k, v := range payload {
+		if k == "report_to" {
+			to, _ = v.([]string)
+			continue
+		}
+		data[k] = v
+	}
+	al := Alert{
+		Key:      fmt.Sprintf("outage_report:%s:%v", domain, payload["outage_id"]),
+		Severity: SeverityInfo,
+		Title:    fmt.Sprintf("Outage report for %s", domain),
+		Detail:   OutageSummary(payload),
+		Data:     data,
+	}
+	a.emit(al)
+	if len(to) > 0 {
+		client := al
+		client.Key += ":contacts"
+		client.To = to
+		a.emit(client)
+	}
+}
+
+func OutageSummary(p map[string]any) string {
+	domain, _ := p["domain"].(string)
+	secs := toInt(p["duration_seconds"])
+	held, delivered, pending := toInt(p["held"]), toInt(p["delivered"]), toInt(p["pending"])
+	failed, expired, quarantined := toInt(p["failed"]), toInt(p["expired"]), toInt(p["quarantined"])
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "The primary mail server for %s was unreachable for %s. ", domain,
+		(time.Duration(secs) * time.Second).String())
+	switch {
+	case held == 0:
+		b.WriteString("No mail arrived at the backup MX during that time.")
+	case delivered == held:
+		fmt.Fprintf(&b, "XeronMX held %d message(s) meanwhile, and all of them have been delivered.", held)
+	default:
+		fmt.Fprintf(&b, "XeronMX held %d message(s) meanwhile: %d delivered", held, delivered)
+		if pending > 0 {
+			fmt.Fprintf(&b, ", %d still waiting", pending)
+		}
+		if quarantined > 0 {
+			fmt.Fprintf(&b, ", %d in quarantine", quarantined)
+		}
+		if failed > 0 {
+			fmt.Fprintf(&b, ", %d refused by the primary", failed)
+		}
+		if expired > 0 {
+			fmt.Fprintf(&b, ", %d expired", expired)
+		}
+		b.WriteString(".")
+	}
+	return b.String()
+}
+
+func toInt(v any) int64 {
+	switch n := v.(type) {
+	case int:
+		return int64(n)
+	case int64:
+		return n
+	case float64:
+		return int64(n)
+	}
+	return 0
+}
+
 func (a *Alerter) emit(al Alert) {
 	if al.At.IsZero() {
 		al.At = time.Now().UTC()
@@ -341,6 +420,19 @@ func (a *Alerter) deliver(ctx context.Context, al Alert) {
 	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
 	defer cancel()
 
+	if len(al.To) > 0 {
+		if a.cfg.Email.Host == "" || a.cfg.Email.From == "" {
+			a.log.Warn("a domain report has addresses to go to but alerts.email.host and alerts.email.from are not set",
+				"key", al.Key)
+			return
+		}
+		if err := a.sendEmail(ctx, al); err != nil {
+			a.log.Error("email report failed", "key", al.Key, "error", err)
+		} else {
+			a.log.Info("report sent", "channel", "email", "key", al.Key, "recipients", len(al.To))
+		}
+		return
+	}
 	if a.cfg.Webhook.URL != "" {
 		if err := a.postWebhook(ctx, al); err != nil {
 			a.log.Error("webhook alert failed", "key", al.Key, "error", err)

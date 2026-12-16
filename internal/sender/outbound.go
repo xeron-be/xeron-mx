@@ -3,6 +3,8 @@ package sender
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"io"
@@ -14,7 +16,9 @@ import (
 	"github.com/emersion/go-sasl"
 	"github.com/emersion/go-smtp"
 
+	"github.com/xeron-be/xeron-mx/internal/dane"
 	"github.com/xeron-be/xeron-mx/internal/dkim"
+	"github.com/xeron-be/xeron-mx/internal/mtasts"
 	"github.com/xeron-be/xeron-mx/internal/smtpclient"
 	"github.com/xeron-be/xeron-mx/internal/spam"
 	"github.com/xeron-be/xeron-mx/internal/store"
@@ -224,34 +228,138 @@ func (s *Sender) sendDirect(ctx context.Context, m *store.Message, body io.Reade
 	return all, nil
 }
 
+type DANELookup interface {
+	LookupMX(ctx context.Context, domain string) ([]string, bool, error)
+	LookupTLSA(ctx context.Context, host string, port int) ([]dane.TLSA, bool, error)
+}
+
+type STSLookup interface {
+	PolicyFor(ctx context.Context, domain string) (*mtasts.Policy, error)
+}
+
+func (s *Sender) SetDANE(d DANELookup)         { s.dane = d }
+func (s *Sender) SetMTASTS(c STSLookup)        { s.sts = c }
+func (s *Sender) SetTLSRoots(p *x509.CertPool) { s.tlsRoots = p }
+
+type hostPlan struct {
+	host   string
+	mode   string
+	opts   []smtpclient.Option
+	policy string
+}
+
+func (s *Sender) plan(ctx context.Context, domain string, hosts []string) ([]hostPlan, error) {
+	log := s.log.With("domain", domain)
+
+	daneHosts := map[string][]dane.TLSA{}
+	daneFailed := map[string]error{}
+	if s.dane != nil {
+		mx, secure, err := s.dane.LookupMX(ctx, domain)
+		switch {
+		case err != nil:
+			log.Warn("dane: MX lookup through the validating resolver failed, going without DANE", "error", err)
+		case secure && len(mx) > 0:
+			hosts = mx
+			for _, h := range mx {
+				recs, tsecure, err := s.dane.LookupTLSA(ctx, h, 25)
+				switch {
+				case err != nil:
+					daneFailed[h] = err
+				case tsecure && dane.Usable(recs):
+					daneHosts[h] = recs
+				}
+			}
+		}
+	}
+
+	var pol *mtasts.Policy
+	if s.sts != nil && len(daneHosts) == 0 && len(daneFailed) == 0 {
+		p, err := s.sts.PolicyFor(ctx, domain)
+		if err != nil {
+			log.Info("mta-sts: no usable policy, going without", "error", err)
+		}
+		pol = p
+	}
+
+	var out []hostPlan
+	var skipped []string
+	for _, h := range hosts {
+		base := []smtpclient.Option{s.destinationPolicy()}
+		if s.tlsRoots != nil {
+			base = append(base, smtpclient.Roots(s.tlsRoots))
+		}
+		if err := daneFailed[h]; err != nil {
+			log.Warn("dane: TLSA lookup failed, skipping this MX", "mx", h, "error", err)
+			skipped = append(skipped, h)
+			continue
+		}
+		if recs, ok := daneHosts[h]; ok {
+			mxName := h
+			out = append(out, hostPlan{host: h, mode: smtpclient.TLSRequired, policy: "dane",
+				opts: append(base, smtpclient.VerifyWith(func(_ string, cs tls.ConnectionState) error {
+					return dane.Verify(cs, mxName, recs)
+				}))})
+			continue
+		}
+		if pol != nil && pol.Mode == mtasts.ModeEnforce {
+			if !pol.Matches(h) {
+				log.Warn("mta-sts: MX not listed in the enforced policy, skipping it", "mx", h)
+				skipped = append(skipped, h)
+				continue
+			}
+			out = append(out, hostPlan{host: h, mode: smtpclient.TLSRequired, policy: "mta-sts", opts: base})
+			continue
+		}
+		if pol != nil && pol.Mode == mtasts.ModeTesting && !pol.Matches(h) {
+			log.Info("mta-sts (testing): MX not listed in the policy", "mx", h)
+		}
+		out = append(out, hostPlan{host: h, mode: smtpclient.TLSOpportunistic, opts: base})
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no MX host of %s satisfies its DANE or MTA-STS policy (skipped %s)",
+			domain, strings.Join(skipped, ", "))
+	}
+	return out, nil
+}
+
 func (s *Sender) directTo(ctx context.Context, m *store.Message, domain string, rcpts []string, raw []byte) (recipients, error) {
 	hosts, err := lookupMX(ctx, s.mxResolver(), domain)
 	if err != nil {
 		return recipients{}, fmt.Errorf("MX lookup for %s: %w", domain, err)
 	}
+	plans, err := s.plan(ctx, domain, hosts)
+	if err != nil {
+		return recipients{}, err
+	}
 
 	part := *m
 	part.EnvelopeTo = rcpts
 	var lastErr error
-	for _, host := range hosts {
-		addr, port := host, 25
+	for _, p := range plans {
+		addr, port := p.host, 25
 		if s.directAddr != nil {
-			addr, port = s.directAddr(host)
+			addr, port = s.directAddr(p.host)
 		}
 		route := &store.Domain{
 			Name:        domain,
 			PrimaryHost: addr,
 			PrimaryPort: port,
-			PrimaryTLS:  "opportunistic",
+			PrimaryTLS:  p.mode,
 		}
-		client, err := smtpclient.Dial(ctx, route, s.heloName(), s.destinationPolicy())
+		client, err := smtpclient.Dial(ctx, route, s.heloName(), p.opts...)
 		if err != nil {
+			if p.policy != "" {
+				err = fmt.Errorf("%s: %w", p.policy, err)
+			}
 			lastErr = err
 			continue
 		}
 		res, err := transmit(client, &part, bytes.NewReader(raw), s.spamHeaders(m))
 		client.Close()
 		if err == nil {
+			if p.policy != "" {
+				s.log.Debug("delivered under a TLS policy", "mx", p.host, "policy", p.policy)
+			}
 			return res, nil
 		}
 		lastErr = err

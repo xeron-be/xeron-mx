@@ -20,12 +20,14 @@ Usage:
 Commands:
   login       Save the server URL and API token for later runs
   status      Overall state: primaries, queue depth, certificate
-  domains     list | add | rm | test | recipients
-  queue       list | show | retry | rm | release
+  domains     list | add | set | rm | test | outages | recipients | source
+  queue       list | show | retry | rm | release | bulk
   events      Recent timeline entries
   filters     list
   webhooks    list | test | deliveries
   tokens      list | rm
+  users       list | reset-totp (clears TOTP and security keys of another account)
+  arc         show | create | activate | deactivate | rm (the node's own ARC key)
   cluster     The fleet as this node sees it
   config      export | import
   drain       Refuse new mail and empty the queue (--wait, --status, --cancel)
@@ -122,6 +124,10 @@ func run() error {
 		return cmdConfig(ctx, client, rest)
 	case "drain":
 		return cmdDrain(ctx, client, rest)
+	case "users":
+		return cmdUsers(ctx, client, rest)
+	case "arc":
+		return cmdARC(ctx, client, rest)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		return fmt.Errorf("unknown command %q", command)

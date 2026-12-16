@@ -99,6 +99,14 @@ const EVENT_KEYS: Record<string, TranslationKey> = {
     sending_reputation_warning: "ev.sending_reputation_warning",
     sending_suspended: "ev.sending_suspended",
     sending_resumed: "ev.sending_resumed",
+    outage_report: "ev.outage_report",
+    admin_bulk_action: "ev.admin_bulk_action",
+    recipients_synced: "ev.recipients_synced",
+    recipients_sync_failed: "ev.recipients_sync_failed",
+    recipient_source_set: "ev.recipient_source_set",
+    recipient_source_deleted: "ev.recipient_source_deleted",
+    webauthn_key_added: "ev.webauthn_key_added",
+    webauthn_key_removed: "ev.webauthn_key_removed",
 };
 
 export function eventLabel(type: string): string {
@@ -115,7 +123,8 @@ export function eventTone(type: string): "ok" | "warn" | "bad" | "mute" {
     if (type === "queue_full" || type === "mail_deferred" || type === "login_failed") return "warn";
     if (type === "mail_quarantined" || type === "mail_rejected") return "warn";
     if (type === "totp_disabled" || type === "totp_reset" || type === "totp_recovery_code_used") return "warn";
-    if (type === "totp_enabled") return "ok";
+    if (type === "totp_enabled" || type === "webauthn_key_added" || type === "outage_report") return "ok";
+    if (type === "webauthn_key_removed" || type === "recipients_sync_failed") return "warn";
     if (type === "mail_released") return "ok";
     if (type === "primary_up" || type === "mail_delivered") return "ok";
     return "mute";

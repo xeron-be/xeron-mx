@@ -7,6 +7,7 @@ export class ApiError extends Error {
         message: string,
         readonly status: number,
         readonly code: string = "",
+        readonly body: Record<string, unknown> = {},
     ) {
         super(message);
     }
@@ -38,7 +39,10 @@ async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
                 ? String((body as { error: unknown }).error)
                 : "";
         const message = translateApiError(raw) || raw || `Request failed (${res.status})`;
-        throw new ApiError(message, res.status, raw);
+        if (raw === "second_factor_setup_required") {
+            window.dispatchEvent(new CustomEvent("xeronmx:second-factor-setup"));
+        }
+        throw new ApiError(message, res.status, raw, (body ?? {}) as Record<string, unknown>);
     }
     return body as T;
 }
@@ -63,6 +67,22 @@ export interface User {
     has_password?: boolean;
     totp_enabled?: boolean;
     recovery_codes_left?: number;
+    webauthn_credentials?: number;
+    second_factor_setup_required?: boolean;
+}
+
+export interface SecurityKey {
+    id: number;
+    name: string;
+    created_at: string;
+    last_used_at?: string | null;
+}
+
+export interface WebAuthnAssertion {
+    credential_id: string;
+    client_data_json: string;
+    authenticator_data: string;
+    signature: string;
 }
 
 export interface TOTPSetup {
@@ -79,6 +99,7 @@ export interface UserAccount {
     has_password: boolean;
     is_sso: boolean;
     totp_enabled: boolean;
+    security_keys?: number;
     created_at: string;
     last_login_at?: string | null;
 }
@@ -177,6 +198,99 @@ export interface Domain {
     recipients_count?: number;
     ses_status?: SESStatus;
     sending_level?: SendingLevel;
+    fallback_hosts: string[];
+    probe_interval_seconds: number | null;
+    accept_mode: "always" | "outage";
+    verify_recipients: boolean;
+    mx_hostname: string;
+    report_to: string[];
+    availability_30d?: { percent: number; outages: number; downtime_seconds: number };
+    recipient_checks?: { valid: number; invalid: number };
+    mx_certificate?: { name: string; issued: boolean; last_error?: string };
+}
+
+export interface OutageMessages {
+    held: number;
+    delivered: number;
+    pending: number;
+    failed: number;
+    expired: number;
+    quarantined: number;
+}
+
+export interface Outage {
+    id: number;
+    started_at: string;
+    ended_at: string | null;
+    duration_seconds: number;
+    error: string;
+    reported_at?: string | null;
+    messages?: OutageMessages;
+}
+
+export interface OutageHistory {
+    days: number;
+    availability: { percent: number; outages: number; downtime_seconds: number };
+    outages: Outage[];
+}
+
+export interface MTASTSCheck {
+    domain: string;
+    mx_hostname: string;
+    record: { found: boolean; id?: string; raw?: string; error?: string };
+    policy: { found: boolean; mode?: string; mx?: string[]; max_age?: number; error?: string };
+    covers_xeronmx?: boolean;
+    tls_rpt: { found: boolean; rua?: string[]; raw?: string; error?: string };
+    suggested_policy: string;
+    suggested_records: DnsRecord[];
+    problems: string[];
+}
+
+export interface RecipientSource {
+    configured: boolean;
+    provider?: "mailcow" | "posteio" | "stalwart" | "url";
+    url?: string;
+    username?: string;
+    has_secret?: boolean;
+    last_sync_at?: string | null;
+    last_error?: string;
+    last_count?: number;
+}
+
+export interface SyncOutcome {
+    count: number;
+    added: number;
+    removed: number;
+    catch_all: boolean;
+    error?: string;
+}
+
+export interface ARCInfo {
+    domain: string;
+    enabled: boolean;
+    key: null | {
+        selector: string;
+        algorithm: string;
+        active: boolean;
+        created_at: string;
+        record: DnsRecord;
+    };
+}
+
+export interface BulkResult {
+    action: string;
+    dry_run: boolean;
+    matched: number;
+    done: number;
+    skipped: number;
+}
+
+export interface QueueFilter {
+    status?: string;
+    domain_id?: number;
+    direction?: string;
+    quarantined?: boolean;
+    q?: string;
 }
 
 export type SendingLevel = "ok" | "warning" | "suspended";
@@ -477,14 +591,27 @@ export interface DomainInput {
     retention_hours?: number;
     monthly_send_limit?: number;
     enabled?: boolean;
+    fallback_hosts?: string[];
+    probe_interval_seconds?: number;
+    accept_mode?: string;
+    verify_recipients?: boolean;
+    mx_hostname?: string;
+    report_to?: string[];
 }
 
 export const api = {
     setupStatus: () => request<SetupStatus>("/setup"),
     setup: (email: string, password: string) => post<User>("/setup", { email, password }),
 
-    login: (email: string, password: string, code?: string) =>
-        post<User>("/auth/login", code ? { email, password, code } : { email, password }),
+    login: (email: string, password: string, code?: string, webauthn?: WebAuthnAssertion) =>
+        post<User>("/auth/login", { email, password, ...(code ? { code } : {}), ...(webauthn ? { webauthn } : {}) }),
+    securityKeys: () => request<{ credentials: SecurityKey[] }>("/auth/webauthn"),
+    securityKeyBegin: (password: string) =>
+        post<{ publicKey: Record<string, unknown> }>("/auth/webauthn/register/begin", { password }),
+    securityKeyFinish: (body: { name: string; client_data_json: string; attestation_object: string }) =>
+        post<SecurityKey>("/auth/webauthn/register/finish", body),
+    deleteSecurityKey: (id: number, password: string) =>
+        request<{ deleted: number }>(`/auth/webauthn/${id}`, { method: "DELETE", body: JSON.stringify({ password }) }),
     changePassword: (current_password: string, new_password: string) =>
         post<{ changed: boolean }>("/auth/password", { current_password, new_password }),
     totpSetup: (password: string) => post<TOTPSetup>("/auth/totp/setup", { password }),
@@ -537,6 +664,17 @@ export const api = {
             method: "PUT",
             body: JSON.stringify({ recipients }),
         }),
+    outages: (id: number, days = 30) => request<OutageHistory>(`/domains/${id}/outages?days=${days}`),
+    checkMTASTS: (id: number) => request<MTASTSCheck>(`/domains/${id}/mta-sts`),
+    clearRecipientChecks: (id: number) =>
+        request<{ cleared: boolean }>(`/domains/${id}/recipient-checks`, { method: "DELETE" }),
+    getRecipientSource: (id: number) => request<RecipientSource>(`/domains/${id}/recipient-source`),
+    setRecipientSource: (id: number, body: { provider: string; url: string; username?: string; secret?: string }) =>
+        request<RecipientSource>(`/domains/${id}/recipient-source`, { method: "PUT", body: JSON.stringify(body) }),
+    deleteRecipientSource: (id: number) =>
+        request<RecipientSource>(`/domains/${id}/recipient-source`, { method: "DELETE" }),
+    syncRecipientSource: (id: number) =>
+        post<{ outcome: SyncOutcome; source: RecipientSource }>(`/domains/${id}/recipient-source/sync`),
     getDMARC: (id: number) => request<DMARCInfo>(`/domains/${id}/dmarc`),
     checkDMARC: (id: number) =>
         request<DMARCDNSCheck>(`/domains/${id}/dmarc/check`, { method: "POST" }),
@@ -547,18 +685,28 @@ export const api = {
             domain_id?: number;
             direction?: string;
             limit?: number;
+            offset?: number;
             quarantined?: boolean;
+            q?: string;
         } = {},
     ) => {
         const q = new URLSearchParams();
+        if (params.q) q.set("q", params.q);
+        if (params.offset) q.set("offset", String(params.offset));
         if (params.status) q.set("status", params.status);
         if (params.domain_id) q.set("domain_id", String(params.domain_id));
         if (params.direction) q.set("direction", params.direction);
         if (params.limit) q.set("limit", String(params.limit));
         if (params.quarantined !== undefined) q.set("quarantined", String(params.quarantined));
         const suffix = q.toString() ? `?${q}` : "";
-        return request<{ messages: Message[]; count: number }>(`/queue${suffix}`);
+        return request<{ messages: Message[]; count: number; total: number }>(`/queue${suffix}`);
     },
+    bulkQueue: (body: {
+        action: "retry" | "delete" | "release";
+        ids?: string[];
+        filter?: { domain_id?: number; status?: string; direction?: string; quarantined?: string; q?: string };
+        dry_run?: boolean;
+    }) => post<BulkResult>("/queue/bulk", body),
     retryMessage: (id: string) => post<{ status: string }>(`/queue/${id}/retry`),
     deleteMessage: (id: string) =>
         request<{ deleted: string }>(`/queue/${id}`, { method: "DELETE" }),
@@ -656,6 +804,13 @@ export const api = {
         request<{ forgotten: string }>(`/cluster/nodes/${encodeURIComponent(id)}`, {
             method: "DELETE",
         }),
+
+    getARC: () => request<ARCInfo>("/arc"),
+    createARC: (algorithm: string) => post<ARCInfo>("/arc", { algorithm }),
+    setARCActive: (enabled: boolean, force = false) =>
+        request<ARCInfo>("/arc", { method: "PATCH", body: JSON.stringify({ enabled, force }) }),
+    deleteARC: () => request<ARCInfo>("/arc", { method: "DELETE" }),
+    checkARC: () => post<DKIMCheckResult>("/arc/check"),
 
     getSecurityStatus: () => request<SecurityStatus>("/security/status"),
     testDNSBL: (ip: string) => post<DNSBLTestResult>("/security/dnsbl/test", { ip }),

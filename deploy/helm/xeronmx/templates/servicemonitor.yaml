@@ -18,8 +18,6 @@ spec:
       interval: {{ .Values.metrics.serviceMonitor.interval }}
       scrapeTimeout: {{ .Values.metrics.serviceMonitor.scrapeTimeout }}
       {{- if or .Values.metrics.token .Values.existingSecret }}
-      # The exporter takes the same token as a bearer credential, so Prometheus
-      # reads it out of the same Secret the pods do.
       authorization:
         credentials:
           name: {{ include "xeronmx.secretName" . }}

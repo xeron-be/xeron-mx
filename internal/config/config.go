@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"net"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -33,6 +34,11 @@ type Config struct {
 	DNSBL       DNSBLConfig       `yaml:"dnsbl"`
 	ClamAV      ClamAVConfig      `yaml:"clamav"`
 	Maintenance MaintenanceConfig `yaml:"maintenance"`
+	ARC         ARCConfig         `yaml:"arc"`
+}
+
+type ARCConfig struct {
+	Domain string `yaml:"domain"`
 }
 
 type MaintenanceConfig struct {
@@ -155,6 +161,14 @@ type OutboundConfig struct {
 	RequireTLS bool `yaml:"require_tls"`
 
 	SES SESConfig `yaml:"ses"`
+
+	MTASTS bool       `yaml:"mta_sts"`
+	DANE   DANEConfig `yaml:"dane"`
+}
+
+type DANEConfig struct {
+	Enabled  bool   `yaml:"enabled"`
+	Resolver string `yaml:"resolver"`
 }
 
 type SESConfig struct {
@@ -212,6 +226,8 @@ func (p SendingProtection) validate() error {
 type AlertConfig struct {
 	Enabled          bool             `yaml:"enabled"`
 	PrimaryDownAfter time.Duration    `yaml:"primary_down_after"`
+	OutageReport     bool             `yaml:"outage_report"`
+	ReportMaxWait    time.Duration    `yaml:"report_max_wait"`
 	MinInterval      time.Duration    `yaml:"min_interval"`
 	Webhook          WebhookConfig    `yaml:"webhook"`
 	Email            AlertEmailConfig `yaml:"email"`
@@ -284,6 +300,17 @@ type SMTPConfig struct {
 	SenderAuth bool `yaml:"sender_auth"`
 
 	ProxyProtocolTrusted []string `yaml:"proxy_protocol_trusted"`
+
+	RecipientVerification RecipientVerificationConfig `yaml:"recipient_verification"`
+
+	RecipientSyncInterval time.Duration `yaml:"recipient_sync_interval"`
+}
+
+type RecipientVerificationConfig struct {
+	Timeout      time.Duration `yaml:"timeout"`
+	ValidTTL     time.Duration `yaml:"valid_ttl"`
+	InvalidTTL   time.Duration `yaml:"invalid_ttl"`
+	MaxPerMinute int           `yaml:"max_per_minute"`
 }
 
 type HTTPConfig struct {
@@ -292,6 +319,8 @@ type HTTPConfig struct {
 	BaseURL string `yaml:"base_url"`
 
 	TrustedProxies []string `yaml:"trusted_proxies"`
+
+	RequireAdmin2FA bool `yaml:"require_admin_2fa"`
 
 	SessionTTL time.Duration `yaml:"session_ttl"`
 	TLSCert    string        `yaml:"tls_cert"`
@@ -330,6 +359,8 @@ type HealthConfig struct {
 	Interval time.Duration `yaml:"interval"`
 	Timeout  time.Duration `yaml:"timeout"`
 
+	IdleInterval time.Duration `yaml:"idle_interval"`
+
 	FailureThreshold int `yaml:"failure_threshold"`
 
 	SuccessThreshold int `yaml:"success_threshold"`
@@ -351,6 +382,13 @@ func Default() Config {
 			WriteTimeout:    5 * time.Minute,
 			MaxConnections:  200,
 			SenderAuth:      true,
+			RecipientVerification: RecipientVerificationConfig{
+				Timeout:      10 * time.Second,
+				ValidTTL:     7 * 24 * time.Hour,
+				InvalidTTL:   time.Hour,
+				MaxPerMinute: 60,
+			},
+			RecipientSyncInterval: time.Hour,
 		},
 		HTTP: HTTPConfig{
 			Addr:       ":8080",
@@ -372,6 +410,7 @@ func Default() Config {
 		},
 		Health: HealthConfig{
 			Interval:         30 * time.Second,
+			IdleInterval:     2 * time.Minute,
 			Timeout:          10 * time.Second,
 			FailureThreshold: 3,
 			SuccessThreshold: 2,
@@ -400,6 +439,7 @@ func Default() Config {
 			MaxMessageBytes: 50 << 20,
 			MaxConnections:  100,
 			RequireTLS:      true,
+			MTASTS:          true,
 			SES: SESConfig{
 				CheckInterval: 15 * time.Minute,
 				Protection: SendingProtection{
@@ -415,6 +455,8 @@ func Default() Config {
 		},
 		Alerts: AlertConfig{
 			PrimaryDownAfter: 5 * time.Minute,
+			OutageReport:     true,
+			ReportMaxWait:    time.Hour,
 			MinInterval:      30 * time.Minute,
 			Webhook:          WebhookConfig{Timeout: 10 * time.Second},
 			Email:            AlertEmailConfig{Port: 587, TLS: "starttls"},
@@ -501,18 +543,22 @@ func applyEnv(cfg *Config) {
 	str("XERONMX_SMTP_TLS_KEY", &cfg.SMTP.TLSKey)
 	num("XERONMX_SMTP_MAX_MESSAGE_BYTES", &cfg.SMTP.MaxMessageBytes)
 	boolean("XERONMX_SMTP_SENDER_AUTH", &cfg.SMTP.SenderAuth)
+	dur("XERONMX_SMTP_RECIPIENT_SYNC_INTERVAL", &cfg.SMTP.RecipientSyncInterval)
 	str("XERONMX_HTTP_ADDR", &cfg.HTTP.Addr)
 	str("XERONMX_HTTP_BASE_URL", &cfg.HTTP.BaseURL)
+	boolean("XERONMX_HTTP_REQUIRE_ADMIN_2FA", &cfg.HTTP.RequireAdmin2FA)
 	str("XERONMX_HTTP_TLS_CERT", &cfg.HTTP.TLSCert)
 	str("XERONMX_HTTP_TLS_KEY", &cfg.HTTP.TLSKey)
 	num("XERONMX_QUEUE_MAX_MESSAGES", &cfg.Queue.MaxMessages)
 	num("XERONMX_QUEUE_MAX_BYTES", &cfg.Queue.MaxBytes)
 	num("XERONMX_QUEUE_MIN_FREE_DISK_BYTES", &cfg.Queue.MinFreeDiskBytes)
 	boolean("XERONMX_MAINTENANCE_DRAIN", &cfg.Maintenance.Drain)
+	str("XERONMX_ARC_DOMAIN", &cfg.ARC.Domain)
 	dur("XERONMX_QUEUE_RETENTION", &cfg.Queue.Retention)
 	str("XERONMX_QUEUE_BOUNCES", &cfg.Queue.Bounces)
 	boolean("XERONMX_QUEUE_ALLOW_PRIVATE_DESTINATIONS", &cfg.Queue.AllowPrivateDestinations)
 	dur("XERONMX_HEALTH_INTERVAL", &cfg.Health.Interval)
+	dur("XERONMX_HEALTH_IDLE_INTERVAL", &cfg.Health.IdleInterval)
 	str("XERONMX_LOG_LEVEL", &cfg.Log.Level)
 	str("XERONMX_LOG_FORMAT", &cfg.Log.Format)
 	str("XERONMX_METRICS_TOKEN", &cfg.Metrics.Token)
@@ -536,6 +582,9 @@ func applyEnv(cfg *Config) {
 	num("XERONMX_CLAMAV_MAX_SIZE_BYTES", &cfg.ClamAV.MaxSizeBytes)
 	boolean("XERONMX_OUTBOUND_ENABLED", &cfg.Outbound.Enabled)
 	boolean("XERONMX_OUTBOUND_REQUIRE_TLS", &cfg.Outbound.RequireTLS)
+	boolean("XERONMX_OUTBOUND_MTA_STS", &cfg.Outbound.MTASTS)
+	boolean("XERONMX_OUTBOUND_DANE_ENABLED", &cfg.Outbound.DANE.Enabled)
+	str("XERONMX_OUTBOUND_DANE_RESOLVER", &cfg.Outbound.DANE.Resolver)
 	str("XERONMX_OUTBOUND_ADDR", &cfg.Outbound.Addr)
 	str("XERONMX_OUTBOUND_MODE", &cfg.Outbound.Mode)
 	if v, ok := os.LookupEnv("XERONMX_OUTBOUND_MAX_CONNECTIONS"); ok {
@@ -580,6 +629,8 @@ func applyEnv(cfg *Config) {
 	}
 	boolean("XERONMX_ALERTS_ENABLED", &cfg.Alerts.Enabled)
 	dur("XERONMX_ALERTS_PRIMARY_DOWN_AFTER", &cfg.Alerts.PrimaryDownAfter)
+	boolean("XERONMX_ALERTS_OUTAGE_REPORT", &cfg.Alerts.OutageReport)
+	dur("XERONMX_ALERTS_REPORT_MAX_WAIT", &cfg.Alerts.ReportMaxWait)
 	dur("XERONMX_ALERTS_MIN_INTERVAL", &cfg.Alerts.MinInterval)
 	str("XERONMX_ALERTS_WEBHOOK_URL", &cfg.Alerts.Webhook.URL)
 	str("XERONMX_ALERTS_WEBHOOK_SECRET", &cfg.Alerts.Webhook.Secret)
@@ -677,10 +728,20 @@ func (c *Config) Validate() error {
 	if c.DataDir == "" {
 		return fmt.Errorf("data_dir must not be empty")
 	}
+	if d := c.ARC.Domain; d != "" && (!strings.Contains(d, ".") || strings.ContainsAny(d, " @/\\")) {
+		return fmt.Errorf("arc.domain %q is not a domain name", d)
+	}
 	if c.SMTP.MaxMessageBytes <= 0 {
 		return fmt.Errorf("smtp.max_message_bytes must be positive")
 	}
 
+	if rv := c.SMTP.RecipientVerification; rv.Timeout <= 0 || rv.ValidTTL <= 0 || rv.InvalidTTL <= 0 || rv.MaxPerMinute < 0 {
+		return fmt.Errorf("smtp.recipient_verification: timeout, valid_ttl and invalid_ttl must be positive, " +
+			"max_per_minute must not be negative (0 means no limit)")
+	}
+	if c.SMTP.RecipientSyncInterval < 5*time.Minute {
+		return fmt.Errorf("smtp.recipient_sync_interval must be at least 5m")
+	}
 	if c.SMTP.MaxConnections < 0 {
 		return fmt.Errorf("smtp.max_connections must not be negative (0 means no limit)")
 	}
@@ -707,6 +768,12 @@ func (c *Config) Validate() error {
 	}
 	if c.Health.FailureThreshold <= 0 || c.Health.SuccessThreshold <= 0 {
 		return fmt.Errorf("health thresholds must be positive")
+	}
+	if c.Health.Interval <= 0 {
+		return fmt.Errorf("health.interval must be positive")
+	}
+	if c.Health.IdleInterval < 0 {
+		return fmt.Errorf("health.idle_interval must not be negative (0 probes at health.interval all the time)")
 	}
 	switch strings.ToLower(c.Log.Format) {
 	case "json", "text":
@@ -799,6 +866,9 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if c.Alerts.ReportMaxWait < time.Minute {
+		return fmt.Errorf("alerts.report_max_wait must be at least 1m")
+	}
 	if c.Alerts.Enabled {
 		if c.Alerts.Webhook.URL == "" && len(c.Alerts.Email.To) == 0 {
 			return fmt.Errorf("alerts.enabled is on but neither alerts.webhook.url nor " +
@@ -850,6 +920,12 @@ func (c *Config) Validate() error {
 		}
 	}
 
+	if c.Outbound.DANE.Enabled {
+		if _, _, err := net.SplitHostPort(c.Outbound.DANE.Resolver); err != nil {
+			return fmt.Errorf("outbound.dane.resolver must be host:port of a DNSSEC-validating resolver, got %q",
+				c.Outbound.DANE.Resolver)
+		}
+	}
 	if ses := c.Outbound.SES; ses.Enabled() {
 		if !c.Outbound.Enabled {
 			return fmt.Errorf("outbound.ses needs outbound.enabled: the identities only gate submission on port 587")

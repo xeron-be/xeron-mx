@@ -50,6 +50,8 @@ type Manager struct {
 
 	challengeHandler http.Handler
 
+	extra extras
+
 	mu       sync.RWMutex
 	issued   *tls.Certificate
 	fallback *tls.Certificate
@@ -83,10 +85,11 @@ func New(cfg config.ACMEConfig, cacheDir string, log *slog.Logger) (*Manager, er
 		renewBefore = defaultRenewBefore
 	}
 
+	m := &Manager{}
 	am := &autocert.Manager{
 		Cache: autocert.DirCache(cacheDir),
 
-		HostPolicy: hostPolicy(domains),
+		HostPolicy: hostPolicy(domains, m.extraAllowed),
 		Prompt:     autocert.AcceptTOS,
 		Email:      cfg.Email,
 
@@ -109,7 +112,7 @@ func New(cfg config.ACMEConfig, cacheDir string, log *slog.Logger) (*Manager, er
 		return nil, fmt.Errorf("acme: generate the interim certificate: %w", err)
 	}
 
-	return &Manager{
+	*m = Manager{
 		mgr:       am,
 		log:       log,
 		domains:   domains,
@@ -120,16 +123,51 @@ func New(cfg config.ACMEConfig, cacheDir string, log *slog.Logger) (*Manager, er
 		since:     time.Now(),
 
 		challengeHandler: am.HTTPHandler(nil),
-	}, nil
+	}
+	m.extra = extras{
+		allowed: map[string]bool{},
+		certs:   map[string]*extraState{},
+		kick:    make(chan struct{}, 1),
+		now:     time.Now,
+		fetch:   m.fetchName,
+	}
+	return m, nil
 }
 
-func hostPolicy(domains []string) autocert.HostPolicy {
+func (m *Manager) fetchName(ctx context.Context, name string) (*tls.Certificate, error) {
+	type result struct {
+		cert *tls.Certificate
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		cert, err := m.mgr.GetCertificate(&tls.ClientHelloInfo{
+			ServerName:       name,
+			CipherSuites:     []uint16{tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+			SupportedCurves:  []tls.CurveID{tls.CurveP256},
+			SupportedPoints:  []uint8{0},
+			SignatureSchemes: []tls.SignatureScheme{tls.ECDSAWithP256AndSHA256, tls.PKCS1WithSHA256},
+		})
+		done <- result{cert, err}
+	}()
+	select {
+	case r := <-done:
+		return r.cert, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func hostPolicy(domains []string, extra func(string) bool) autocert.HostPolicy {
 	allow := autocert.HostWhitelist(domains...)
 	return func(ctx context.Context, host string) error {
 		if bare, _, err := net.SplitHostPort(host); err == nil {
 			host = bare
 		}
-		return allow(ctx, host)
+		if err := allow(ctx, host); err == nil || extra == nil || !extra(host) {
+			return err
+		}
+		return nil
 	}
 }
 
@@ -152,6 +190,11 @@ func (m *Manager) getCertificate(hello *tls.ClientHelloInfo) (*tls.Certificate, 
 	if slices.Contains(hello.SupportedProtos, acme.ALPNProto) {
 		return m.mgr.GetCertificate(hello)
 	}
+	if hello.ServerName != "" {
+		if cert := m.extraCert(hello.ServerName); cert != nil {
+			return cert, nil
+		}
+	}
 
 	m.mu.RLock()
 	defer m.mu.RUnlock()
@@ -173,6 +216,7 @@ func (m *Manager) CertificateState() State {
 }
 
 func (m *Manager) Run(ctx context.Context) {
+	go m.runExtra(ctx)
 	delay := retryInitial
 	warned := false
 

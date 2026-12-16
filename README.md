@@ -8,7 +8,7 @@
 
 [![License: PolyForm Noncommercial 1.0.0](https://img.shields.io/badge/license-PolyForm%20Noncommercial%201.0.0-blue.svg)](LICENSE)
 [![Built with](https://img.shields.io/badge/built%20with-Go-00add8.svg)](https://go.dev)
-[![Release](https://img.shields.io/badge/release-v1.1.0-green.svg)](https://github.com/xeron-be/xeron-mx/releases)
+[![Release](https://img.shields.io/github/v/release/xeron-be/xeron-mx?label=release&color=green)](https://github.com/xeron-be/xeron-mx/releases)
 
 </div>
 
@@ -91,7 +91,7 @@ Once an administrator account is registered, the setup wizard locks permanently.
 | Tag | What it is |
 |-----|------------|
 | `latest` | The newest stable release. This is what `docker-compose.yml` pulls. |
-| `1.2.0`, `1.2` | A specific release, or the newest patch of a minor version. Pin one of these in production. |
+| `1.1.0`, `1.1` | A specific release, or the newest patch of a minor version. Pin one of these in production. |
 | `edge`, `sha-<commit>` | The current `main` branch, rebuilt on every push. For testing only. |
 
 ### 2. Scripting with the REST API
@@ -208,6 +208,36 @@ and add `sqs:ReceiveMessage` and `sqs:DeleteMessage` on the queue to the IAM use
 - **How bounces leave**: straight to the sender's MX when the outbound module is off (port 25 must be open outbound, with a PTR and an SPF record for `smtp.hostname`), through the configured relay otherwise. Bounces use the null sender `<>`; a relay that refuses it (Amazon SES does) gets the bounce from `MAILER-DAEMON@<smtp.hostname>` instead, so verify that domain with the relay. Tested end to end through SES: the bounce reached the inbox at Gmail and at Outlook.com with SPF, DKIM and DMARC passing (Microsoft's spam score 1), and Outlook displayed it as a native non-delivery report, reading the reporting host, the recipient and the `5.1.1` status from the machine-readable part. SES also replaces the `Message-ID` header, which breaks XeronMX's own DKIM signature on everything sent through it; with SES, publish SES's Easy DKIM records for your domain so its signature carries DMARC.
 - **Known recipients (optional, per domain)**: give a domain its list of valid addresses and any other address is refused at `RCPT TO` with `550 5.1.1`, so the sender is told at once instead of by a bounce. An empty list accepts every address. Managed from the panel, the API, `xeronmxctl domains recipients` or the YAML configuration.
 
+### Health Probes That Do Not Look Like a Scanner
+The primary is probed with a real SMTP handshake. While something is at stake (the primary is down, a probe just failed, or mail is waiting for it) probes run every `health.interval` (30s). While it is up with nothing waiting, they slow down to `health.idle_interval` (2m), or to the domain's own interval if it asks for a longer one. A delivery or a recipient check that reaches the primary counts as a probe, so a busy domain is barely probed at all. And since senders only come to the backup MX when the primary does not answer them, mail arriving here while the primary is thought up triggers a probe at once (at most one per `health.interval`).
+
+### Outage History and Reports
+Every outage is recorded with its start, end and cause. Each domain shows its availability over 30 days (`GET /api/v1/domains/:id/outages`, `xeronmxctl domains outages <id>`) and the list of outages with how many messages were held during each, how many were delivered and how many are still waiting. Once the primary is back and the mail it held has been delivered (or after `alerts.report_max_wait`), a short report goes out: *"The primary mail server for example.com was unreachable for 42m0s. XeronMX held 17 messages meanwhile, and all of them have been delivered."* It reaches the alert channels, event webhooks (`outage_report`), and, through `alerts.email`, the addresses the domain lists in its report settings, which is how a hosted customer hears about it.
+
+### Several Primaries per Domain
+A domain can list up to five other primaries (`host` or `host:port`, same TLS mode), tried in order when the first does not answer, for delivery, probes and recipient checks alike.
+
+### Spam Aimed at the Backup MX
+Spammers like to skip the primary and go straight to the backup MX, whose filtering is usually weaker. Two per-domain settings take that away:
+- **Accept only during an outage** (`accept_mode: outage`): while the primary answers, recipients get `451 4.4.5` and legitimate senders retry on the primary; spam sent here gets nothing. The state is checked again on the spot before answering, so a primary that has just gone down is seen at once. The one case this costs anything is a sender that cannot reach a primary XeronMX can reach: it waits for its next retry.
+- **Verify recipients with the primary** (`verify_recipients`): for a domain without a list of known recipients, each `RCPT TO` is checked with the primary (`MAIL FROM:<>`, `RCPT TO`, never `DATA`), and an address it refuses gets `550 5.1.1` here too. Answers are cached (`smtp.recipient_verification`): a refusal holds for an hour even during an outage, a known address stays known, and an address never checked is accepted while the primary is down. Callouts are capped per domain and minute, so a dictionary attack cannot be relayed onto the primary.
+
+### Known Recipients Synced from the Mail Server
+Instead of keeping the list by hand, point a domain at its mail server and XeronMX reads its mailboxes and aliases every `smtp.recipient_sync_interval` (1h): **Mailcow** (read-only API key; a catch-all alias keeps the list empty), **Poste.io** (an administrator's credentials), **Stalwart** (1.x over its JMAP management API, 0.x over `/api/principal`; an API key, or an account allowed to read domains, accounts and mailing lists) or **any URL** that answers one address per line or a JSON list. The secret is sealed with the master key. A failed or empty read leaves the list as it was and records the error once. Panel: *Recipients*; CLI: `xeronmxctl domains source <id> --provider mailcow --url https://mail.example.com --secret-env MAILCOW_KEY`.
+
+### Searching and Acting on the Queue
+`GET /api/v1/queue?q=` finds messages by sender, recipient, subject, id or client address, and returns the total count. `POST /api/v1/queue/bulk` retries, releases or deletes a list of messages or everything matching a filter (5000 at most, with a dry run), within the caller's domains, as one audited action. Panel: search box and checkboxes; CLI: `xeronmxctl queue list --search spam.example` and `xeronmxctl queue bulk rm --search spam.example --dry-run`.
+
+### MTA-STS, TLS-RPT and DANE
+- **Checking a domain**: *MTA-STS* on a domain (`GET /api/v1/domains/:id/mta-sts`) reads its `_mta-sts` record, fetches its policy, and says whether the backup MX is listed (if it is not, senders that enforce the policy never fall back to it), whether this node can do STARTTLS, and whether TLS-RPT is set; it proposes a policy listing the primaries and this MX.
+- **Sending**: direct delivery (and bounces sent straight to the sender's MX) honours the destination's MTA-STS policy (`outbound.mta_sts`, on): under `enforce`, only the MX hosts it lists are used, over verified TLS, and anything else is deferred instead of sent in the clear. With `outbound.dane` and a DNSSEC-validating resolver, an MX whose MX and TLSA records are both validated must present a certificate matching a TLSA record (DANE-EE or DANE-TA), and DANE takes precedence over MTA-STS.
+
+### One ARC Key for the Whole Node
+ARC seals are made with the domain's own DKIM key, so a domain without one was forwarded unsealed. Set `arc.domain` (for example your own domain), generate the node key in *Settings* or with `xeronmxctl arc create`, publish its record once, and every domain without a key of its own is sealed with `d=<arc.domain>`. Tell the primaries to trust that domain as an ARC sealer. The key is sealed with the master key, and only seals once its record has been checked.
+
+### White-Label MX Names
+A domain can publish its own name for the backup MX (`mx_hostname`, for example `backup.reseller.example` as a CNAME to this node). The DNS guide shows that name, and with ACME on, a certificate is obtained for it once it points here and served to senders that ask for it during STARTTLS. This is what reselling the service without the node's name needs.
+
 ### Behind a Load Balancer (PROXY Protocol)
 A load balancer that proxies connections (AWS Classic ELB, an NLB with proxy protocol, HAProxy, Envoy, Kubernetes ingress controllers for TCP) hides every sender behind its own address, and SPF, blocklists, per-source limits and the `Received:` header then all see the balancer. List the balancer's addresses in `smtp.proxy_protocol_trusted` and turn on the PROXY protocol (v1 or v2) on its side: XeronMX then reads each sender's real address from the header, on ports 25 and 587. Only the listed ranges may send the header, and they must; anyone else is served normally and cannot use one to claim another address. Tested behind HAProxy with both versions.
 
@@ -218,7 +248,7 @@ Mail held by XeronMX reaches your primary from XeronMX's address, not the origin
 - **Microsoft 365 / Exchange Online**: add XeronMX's host name as a trusted ARC sealer, or turn on Enhanced Filtering for the inbound connector and skip XeronMX's address.
 - **rspamd** (Mailcow and similar): treat XeronMX as a trusted relay or trust its ARC seal; check your version's documentation for the exact setting.
 - DKIM signatures survive the extra hop unchanged, so DMARC passes on DKIM alone for senders that sign, which is most of them.
-- Health probes connect, greet and leave without sending mail, every `health.interval` (30s by default). Some primaries read that as a scanner and block the address after a while: Poste.io answers `554 Blacklisted`, and the domain then shows as down while delivery is refused. Exempt XeronMX's addresses from the primary's anti-abuse blocking, or raise `health.interval` (2m was enough in practice).
+- Health probes connect, greet and leave without sending mail. Some primaries read frequent probes as a scanner and block the address after a while: Poste.io answers `554 Blacklisted`, and the domain then shows as down while delivery is refused. Probes therefore slow down to `health.idle_interval` (2 minutes) while the primary is up with nothing waiting, and a domain can ask for longer still. If your primary is stricter, exempt XeronMX's addresses from its anti-abuse blocking.
 
 ### Verifying Webhooks and Alerts
 Event webhooks and the alert webhook are signed the same way when a secret is set. Each request carries `X-XeronMX-Timestamp` (Unix seconds) and `X-XeronMX-Signature: sha256=<hex>`, the HMAC-SHA256 of the timestamp, a dot, and the raw body. Check both, and reject anything more than five minutes old, so a captured request cannot be replayed later. Event webhooks also carry `X-XeronMX-Delivery`, to drop the duplicates that retries can produce.
@@ -238,7 +268,7 @@ def verify(secret: bytes, headers, body: bytes) -> bool:
 - Roles: `admin` (full system control), `operator` (queue inspection, retries, quarantine release, domain connectivity tests), and `viewer` (read-only telemetry).
 - Domain Scoping: Operators and viewers can be restricted to designated domains (`allowed_domains`), isolating queue entries, metrics, timeline and live events. Such an account cannot read node-wide settings (submission accounts, routes, filters, webhooks, cluster), and only an admin can drain the node.
 - Private destinations refused: whoever creates a domain chooses its primary, so delivery, health probes and direct sending refuse loopback, private, link-local (cloud metadata) and other non-public addresses, checked on the address actually dialled after DNS resolution. A self-hosted node whose primary sits on a LAN or behind a VPN sets `queue.allow_private_destinations: true`.
-- Account security: every password account can change its password from Settings, and turn on two-step verification with any authenticator app (TOTP, RFC 6238), with ten single-use recovery codes. Admins can reset another account's second factor. API tokens are unaffected, and cannot change their owner's credentials.
+- Account security: every password account can change its password from Settings, and turn on two-step verification with any authenticator app (TOTP, RFC 6238), with ten single-use recovery codes, and/or with security keys and passkeys (WebAuthn: ES256, Ed25519, RS256). `http.require_admin_2fa` makes a second factor mandatory for administrators: one without is only let into Settings to set one up. Admins can reset another account's second factor (`xeronmxctl users reset-totp <email>`), which also removes its security keys. API tokens are unaffected, and cannot change their owner's credentials.
 - Dynamic OIDC Mapping: Maps external SSO group and role claims from identity providers (Google Workspace, Microsoft Entra ID, Keycloak, Okta) directly to local roles.
 
 ### High Availability & Clustering
@@ -263,6 +293,17 @@ xeronmxctl queue retry 01J8Z...
 
 # Replace a domain's known recipients (one address per line):
 xeronmxctl domains recipients 1 --file recipients.txt
+
+# Change a domain's settings, see its outages:
+xeronmxctl domains set 1 --fallback mail2.you.com --accept-mode outage --verify-recipients
+xeronmxctl domains outages 1 --days 90
+
+# Find and clear spam that reached the backup MX:
+xeronmxctl queue list --search casino
+xeronmxctl queue bulk rm --search casino --dry-run
+
+# Unlock an administrator who lost their second factor:
+xeronmxctl users reset-totp ops@you.com
 
 # Trigger graceful maintenance drain:
 xeronmxctl drain --wait
@@ -302,7 +343,8 @@ queue:
   allow_private_destinations: false # true if a primary is on a private network
 
 health:
-  interval: 30s
+  interval: 30s                 # while down, after a failure, or with mail waiting
+  idle_interval: 2m             # while the primary is up with nothing waiting
   failure_threshold: 3
   success_threshold: 2
 

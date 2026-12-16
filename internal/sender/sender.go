@@ -3,6 +3,7 @@ package sender
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"io"
 	"log/slog"
@@ -44,7 +45,23 @@ type Sender struct {
 
 	resolver   mxLookup
 	directAddr func(host string) (string, int)
+
+	observer Observer
+
+	arcDomain string
+
+	dane     DANELookup
+	sts      STSLookup
+	tlsRoots *x509.CertPool
 }
+
+func (s *Sender) SetARCDomain(domain string) { s.arcDomain = domain }
+
+type Observer interface {
+	Observe(ctx context.Context, d *store.Domain)
+}
+
+func (s *Sender) SetObserver(o Observer) { s.observer = o }
 
 func New(cfg config.QueueConfig, db *store.DB, blobs *blob.Store, log *slog.Logger, notify Notifier, wake <-chan int64, count *metrics.Counters, outbound config.OutboundConfig, hostname string) *Sender {
 	return &Sender{
@@ -168,6 +185,9 @@ func (s *Sender) deliver(ctx context.Context, m *store.Message) {
 	} else {
 		payload := s.sealARC(attemptCtx, d, m, body)
 		res, err = send(attemptCtx, d, m, payload, s.spamHeaders(m), s.destinationPolicy())
+		if err == nil && s.observer != nil {
+			s.observer.Observe(ctx, d)
+		}
 	}
 	if err == nil {
 		s.settle(ctx, log, m, d, res, closeBody)
@@ -423,12 +443,8 @@ func (s *Sender) sealARC(ctx context.Context, d *store.Domain, m *store.Message,
 	if err != nil {
 		return body
 	}
-	key, err := s.db.DKIMKeyFor(ctx, d.ID)
-	if err != nil || !key.Enabled {
-		return bytes.NewReader(raw)
-	}
-	pem, err := s.blobs.Unseal(key.PrivateKey)
-	if err != nil {
+	sealDomain, selector, pem, ok := s.arcKey(ctx, d)
+	if !ok {
 		return bytes.NewReader(raw)
 	}
 	signer, err := dkim.ParsePrivate(pem)
@@ -443,7 +459,7 @@ func (s *Sender) sealARC(ctx context.Context, d *store.Domain, m *store.Message,
 	if cv != arc.CVPass && cv != arc.CVFail {
 		cv = ""
 	}
-	sealer := arc.NewSealer(d.Name, key.Selector, signer)
+	sealer := arc.NewSealer(sealDomain, selector, signer)
 	var out bytes.Buffer
 	if err := sealer.Seal(&out, bytes.NewReader(raw), authservID, m.AuthResults, cv); err != nil {
 		switch {
@@ -456,8 +472,29 @@ func (s *Sender) sealARC(ctx context.Context, d *store.Domain, m *store.Message,
 		}
 		return bytes.NewReader(raw)
 	}
-	s.log.Debug("message sealed with arc", "domain", d.Name, "selector", key.Selector, "cv", cv)
+	s.log.Debug("message sealed with arc", "domain", d.Name, "d", sealDomain, "selector", selector, "cv", cv)
 	return &out
+}
+
+func (s *Sender) arcKey(ctx context.Context, d *store.Domain) (domain, selector string, pem []byte, ok bool) {
+	if key, err := s.db.DKIMKeyFor(ctx, d.ID); err == nil && key.Enabled {
+		if pem, err := s.blobs.Unseal(key.PrivateKey); err == nil {
+			return d.Name, key.Selector, pem, true
+		}
+	}
+	if s.arcDomain == "" {
+		return "", "", nil, false
+	}
+	key, err := s.db.NodeKeyFor(ctx, store.NodeKeyARC)
+	if err != nil || !key.Enabled {
+		return "", "", nil, false
+	}
+	pem, err = s.blobs.Unseal(key.PrivateKey)
+	if err != nil {
+		s.log.Error("the node arc key does not unseal", "error", err)
+		return "", "", nil, false
+	}
+	return s.arcDomain, key.Selector, pem, true
 }
 
 func peer(m *store.Message) string {

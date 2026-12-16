@@ -67,3 +67,12 @@ func (db *DB) RecipientAllowed(ctx context.Context, domainID int64, addr string)
 	}
 	return listed == 0 || match > 0, nil
 }
+
+func (db *DB) HasRecipientList(ctx context.Context, domainID int64) (bool, error) {
+	var n int
+	if err := db.QueryRowContext(ctx,
+		`SELECT COUNT(*) FROM (SELECT 1 FROM domain_recipients WHERE domain_id = ? LIMIT 1)`, domainID).Scan(&n); err != nil {
+		return false, fmt.Errorf("store: check recipient list: %w", err)
+	}
+	return n > 0, nil
+}

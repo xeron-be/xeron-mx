@@ -111,6 +111,9 @@ ui:
   # Left empty with the ingress enabled and a ClusterIP service, the private
   # ranges pod networks use are trusted.
   trustedProxies: []
+  # Require a second factor (authenticator app or security key) from every
+  # administrator who signs in with a password.
+  requireAdmin2FA: false
   service:
     type: ClusterIP
     port: 8080
@@ -145,6 +148,9 @@ queue:
 
 health:
   interval: 30s
+  # Probes slow down to this while the primary is up with nothing waiting for
+  # it; "0s" probes at interval all the time.
+  idleInterval: 2m
   failureThreshold: 3
   successThreshold: 2
 
@@ -182,6 +188,11 @@ dnsbl:
 
 maintenance:
   drain: false
+
+# Domain under which the node's own ARC key is published, to seal mail for
+# domains without a DKIM key of their own. Empty turns it off.
+arc:
+  domain: ""
 
 metrics:
   enabled: true

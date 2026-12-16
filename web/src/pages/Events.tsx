@@ -5,6 +5,7 @@ import { Alert, Card, Empty, PageHead, Pill } from "../components/ui";
 import { useAsync } from "../useAsync";
 import { t as translate, useT } from "../i18n";
 import { en, type TranslationKey } from "../locales/en";
+import { duration } from "./DomainExtras";
 
 export function Events({ refreshKey }: { refreshKey: number }) {
     const t = useT();
@@ -77,6 +78,24 @@ export function describeEvent(e: TimelineEvent): string {
 
     const subject = e.domain_name || str("domain") || str("name");
     if (subject) parts.push(subject);
+    const num = (k: string) => (typeof d[k] === "number" ? (d[k] as number) : 0);
+    if (e.type === "outage_report") {
+        parts.push(translate("events.outageReport", {
+            duration: duration(num("duration_seconds")),
+            held: String(num("held")),
+            delivered: String(num("delivered")),
+        }));
+        return parts.join(" · ");
+    }
+    if (e.type === "admin_bulk_action") {
+        parts.push(translate("events.bulk", { action: str("action"), n: String(num("messages")) }));
+    }
+    if (e.type === "recipients_synced") {
+        parts.push(translate("events.synced", {
+            count: String(num("count")), added: String(num("added")), removed: String(num("removed")),
+        }));
+        return parts.join(" · ");
+    }
     if (e.type === "login_failed" || !str("by")) {
         if (str("email")) parts.push(str("email"));
     }
@@ -92,7 +111,7 @@ export function describeEvent(e: TimelineEvent): string {
     if (str("last_error")) parts.push(str("last_error"));
     if (typeof d.attempts === "number" && d.attempts > 0) parts.push(translate("events.attempts", { n: d.attempts }));
     if (typeof d.discarded === "number" && d.discarded > 0) parts.push(translate("events.discarded", { n: d.discarded }));
-    if (typeof d.pending === "number") parts.push(translate("events.pending", { n: d.pending }));
+    if (typeof d.pending === "number" && e.type !== "admin_bulk_action") parts.push(translate("events.pending", { n: d.pending }));
 
     const by = str("by") || e.user || "";
     if (by) parts.push(translate("events.by", { value: by }));

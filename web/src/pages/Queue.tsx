@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { api, type Message } from "../api";
 import { absolute, bytes, relative, statusLabel, statusTone } from "../format";
 import { Alert, Card, Empty, PageHead, Pill } from "../components/ui";
@@ -75,17 +75,74 @@ export function Queue({
     const [held, setHeld] = useState("");
     const [open, setOpen] = useState<string | null>(null);
     const [error, setError] = useState("");
+    const [notice, setNotice] = useState("");
+    const [draft, setDraft] = useState("");
+    const [search, setSearch] = useState("");
+    const [selected, setSelected] = useState<Set<string>>(new Set());
+    const [busy, setBusy] = useState(false);
 
-    const list = useAsync<{ messages: Message[]; count: number }>(
+    const list = useAsync<{ messages: Message[]; count: number; total: number }>(
         () =>
             api.listQueue({
                 quarantined: held === "held" ? true : undefined,
                 status: filter || undefined,
                 direction: direction || undefined,
+                q: search || undefined,
                 limit: 200,
             }),
-        [refreshKey, filter, direction, held],
+        [refreshKey, filter, direction, held, search],
     );
+
+    useEffect(() => setSelected(new Set()), [filter, direction, held, search]);
+
+    const shown = list.data?.messages ?? [];
+    const total = list.data?.total ?? shown.length;
+    const allShownSelected = shown.length > 0 && shown.every((m) => selected.has(m.id));
+
+    function toggle(id: string) {
+        setSelected((prev) => {
+            const next = new Set(prev);
+            if (next.has(id)) next.delete(id);
+            else next.add(id);
+            return next;
+        });
+    }
+
+    function submitSearch(e: FormEvent) {
+        e.preventDefault();
+        setSearch(draft.trim());
+    }
+
+    async function bulk(action: "retry" | "delete" | "release", everything: boolean) {
+        const count = everything ? total : selected.size;
+        const key = action === "delete" ? "queue.bulkDeleteConfirm" : action === "release" ? "queue.bulkReleaseConfirm" : "queue.bulkRetryConfirm";
+        if (!confirm(t(key, { count: String(count) }))) return;
+        setError("");
+        setNotice("");
+        setBusy(true);
+        try {
+            const res = await api.bulkQueue(
+                everything
+                    ? {
+                          action,
+                          filter: {
+                              status: filter || undefined,
+                              direction: direction || undefined,
+                              quarantined: held === "held" ? "true" : undefined,
+                              q: search || undefined,
+                          },
+                      }
+                    : { action, ids: [...selected] },
+            );
+            setNotice(t("queue.bulkDone", { done: String(res.done), skipped: String(res.skipped) }));
+            setSelected(new Set());
+            onChanged();
+        } catch (err) {
+            setError(err instanceof Error ? err.message : t("common.somethingWrong"));
+        } finally {
+            setBusy(false);
+        }
+    }
 
     async function retry(id: string) {
         setError("");
@@ -131,22 +188,61 @@ export function Queue({
             />
 
             {error && <Alert>{error}</Alert>}
+            {notice && <Alert tone="ok">{notice}</Alert>}
             {list.error && <Alert>{list.error}</Alert>}
 
             <Card>
+                <form className="row" onSubmit={submitSearch} style={{ marginBottom: ".75rem", alignItems: "center" }}>
+                    <input
+                        type="search"
+                        value={draft}
+                        placeholder={t("queue.searchPlaceholder")}
+                        onChange={(e) => {
+                            setDraft(e.target.value);
+                            if (e.target.value === "") setSearch("");
+                        }}
+                        style={{ flex: 1, minWidth: "14rem" }}
+                    />
+                    <button type="submit" className="btn-sm">{t("queue.search")}</button>
+                    {list.data && (
+                        <span className="hint">{t("queue.matching", { shown: String(shown.length), total: String(total) })}</span>
+                    )}
+                </form>
+                {canEdit && (selected.size > 0 || ((search || filter || held || direction) && total > 0)) && (
+                    <div className="row" style={{ marginBottom: ".75rem", alignItems: "center", gap: ".4rem" }}>
+                        {selected.size > 0 ? (
+                            <>
+                                <span className="hint">{t("queue.selected", { count: String(selected.size) })}</span>
+                                <button className="btn-sm" disabled={busy} onClick={() => bulk("retry", false)}>{t("queue.retry")}</button>
+                                <button className="btn-sm" disabled={busy} onClick={() => bulk("release", false)}>{t("queue.release")}</button>
+                                <button className="btn-sm btn-danger" disabled={busy} onClick={() => bulk("delete", false)}>{t("queue.delete")}</button>
+                                <button className="btn-sm" disabled={busy} onClick={() => setSelected(new Set())}>{t("common.cancel")}</button>
+                            </>
+                        ) : (
+                            <>
+                                <span className="hint">{t("queue.allMatching", { count: String(total) })}</span>
+                                <button className="btn-sm" disabled={busy} onClick={() => bulk("retry", true)}>{t("queue.retry")}</button>
+                                {held === "held" && (
+                                    <button className="btn-sm" disabled={busy} onClick={() => bulk("release", true)}>{t("queue.release")}</button>
+                                )}
+                                <button className="btn-sm btn-danger" disabled={busy} onClick={() => bulk("delete", true)}>{t("queue.delete")}</button>
+                            </>
+                        )}
+                    </div>
+                )}
                 {!list.data?.messages?.length ? (
                     <Empty
                         title={
                             held
                                 ? t("queue.heldTitle")
-                                : filter || direction
+                                : filter || direction || search
                                   ? t("queue.noMatch")
                                   : t("queue.emptyTitle")
                         }
                         hint={
                             held
                                 ? t("queue.heldHint")
-                                : filter || direction
+                                : filter || direction || search
                                   ? t("queue.noMatchHint")
                                   : t("queue.emptyHint")
                         }
@@ -156,6 +252,18 @@ export function Queue({
                         <table className="queue-table">
                             <thead>
                                 <tr>
+                                    {canEdit && (
+                                        <th style={{ width: "1.5rem" }}>
+                                            <input
+                                                type="checkbox"
+                                                aria-label={t("queue.selectAll")}
+                                                checked={allShownSelected}
+                                                onChange={() =>
+                                                    setSelected(allShownSelected ? new Set() : new Set(shown.map((m) => m.id)))
+                                                }
+                                            />
+                                        </th>
+                                    )}
                                     <th>{t("queue.thReceived")}</th>
                                     <th className="col-address">{t("queue.thFrom")}</th>
                                     <th className="col-address">{t("queue.thTo")}</th>
@@ -173,6 +281,16 @@ export function Queue({
                                             onClick={() => setOpen(open === m.id ? null : m.id)}
                                             style={{ cursor: "pointer" }}
                                         >
+                                            {canEdit && (
+                                                <td onClick={(e) => e.stopPropagation()}>
+                                                    <input
+                                                        type="checkbox"
+                                                        aria-label={t("queue.selectOne")}
+                                                        checked={selected.has(m.id)}
+                                                        onChange={() => toggle(m.id)}
+                                                    />
+                                                </td>
+                                            )}
                                             <td className="nowrap" title={absolute(m.received_at)}>
                                                 {relative(m.received_at)}
                                             </td>
@@ -245,7 +363,7 @@ export function Queue({
                                         </tr>
                                         {open === m.id && (
                                             <tr key={`${m.id}-detail`}>
-                                                <td colSpan={canEdit ? 7 : 6} style={{ background: "var(--bg)" }}>
+                                                <td colSpan={canEdit ? 8 : 6} style={{ background: "var(--bg)" }}>
                                                     <Detail message={m} canEdit={canEdit} />
                                                 </td>
                                             </tr>

@@ -5,6 +5,7 @@ import { relative } from "../format";
 import { Alert, Card, Empty, PageHead, Pill } from "../components/ui";
 import { useAsync } from "../useAsync";
 import { useT } from "../i18n";
+import { AdvancedSection, availabilityTone, percentDown, CalloutCache, MTASTSSection, OutagesSection, RecipientSourceBlock } from "./DomainExtras";
 
 export function Domains({
     refreshKey,
@@ -194,6 +195,9 @@ function DomainCard({
     const [showSendLimit, setShowSendLimit] = useState(false);
     const [showSes, setShowSes] = useState(false);
     const [showSending, setShowSending] = useState(domain.sending_level === "suspended");
+    const [showAdvanced, setShowAdvanced] = useState(false);
+    const [showOutages, setShowOutages] = useState(false);
+    const [showSts, setShowSts] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
 
@@ -314,6 +318,15 @@ function DomainCard({
                                 <Pill tone={sesTone(domain.ses_status)}>{t(SES_STATUS_KEYS[domain.ses_status])}</Pill>
                             </>
                         )}
+                        {domain.availability_30d && (
+                            <>
+                                {" "}
+                                <Pill tone={availabilityTone(domain.availability_30d.percent)}>
+                                    {t("dx.uptimePill", { percent: percentDown(domain.availability_30d.percent, 2) })}
+                                </Pill>
+                            </>
+                        )}
+                        {domain.accept_mode === "outage" && <> <Pill tone="mute">{t("dx.outageOnlyPill")}</Pill></>}
                         {domain.sending_level && domain.sending_level !== "ok" && (
                             <>
                                 {" "}
@@ -326,6 +339,7 @@ function DomainCard({
                     <p>
                         <span className="mono">
                             {domain.primary_host}:{domain.primary_port}
+                            {domain.fallback_hosts.length > 0 && ` → ${domain.fallback_hosts.join(", ")}`}
                         </span>{" "}
                         · {domain.primary_tls} · {t("domains.holds", { h: domain.retention_hours })}{" "}
                         · {t("domains.waiting", { n: domain.pending ?? 0 })}
@@ -364,6 +378,17 @@ function DomainCard({
                     <button className="btn-sm" onClick={() => setShowRecipients(!showRecipients)}>
                         {t("domains.recipients")}
                     </button>
+                    <button className="btn-sm" onClick={() => setShowOutages(!showOutages)}>
+                        {t("dx.outages")}
+                    </button>
+                    <button className="btn-sm" onClick={() => setShowSts(!showSts)}>
+                        MTA-STS
+                    </button>
+                    {canEdit && (
+                        <button className="btn-sm" onClick={() => setShowAdvanced(!showAdvanced)}>
+                            {t("dx.advanced")}
+                        </button>
+                    )}
                     {canEdit && (
                         <button className="btn-sm" onClick={() => setShowSendLimit(!showSendLimit)}>
                             {t("domains.sendLimit")}
@@ -467,6 +492,12 @@ function DomainCard({
             {showRecipients && <RecipientsSection domain={domain} canEdit={canEdit} onChanged={onChanged} />}
 
             {showSendLimit && <SendLimitSection domain={domain} onChanged={onChanged} />}
+
+            {showAdvanced && <AdvancedSection domain={domain} onChanged={onChanged} />}
+
+            {showOutages && <OutagesSection domain={domain} />}
+
+            {showSts && <MTASTSSection domain={domain} />}
 
             {showDmarc && (
                 <DMARCSection
@@ -596,6 +627,15 @@ function RecipientsSection({
             <p style={{ fontSize: ".9rem", margin: "0 0 .6rem" }}>
                 {t("domains.recipientsHint", { domain: domain.name })}
             </p>
+            <CalloutCache domain={domain} canEdit={canEdit} onChanged={onChanged} />
+            <RecipientSourceBlock
+                domain={domain}
+                canEdit={canEdit}
+                onSynced={() => {
+                    api.getRecipients(domain.id).then((res) => setText(res.recipients.join("\n"))).catch(() => {});
+                    onChanged();
+                }}
+            />
             {error && <Alert>{error}</Alert>}
             {saved !== null && <Alert tone="ok">{t("domains.recipientsSaved", { n: saved })}</Alert>}
             {loaded && (
@@ -620,7 +660,7 @@ function RecipientsSection({
     );
 }
 
-function CopyButton({ text, label }: { text: string; label?: string }) {
+export function CopyButton({ text, label }: { text: string; label?: string }) {
     const t = useT();
     const [copied, setCopied] = useState(false);
 

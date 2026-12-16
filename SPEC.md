@@ -38,6 +38,11 @@ Added to the scope during development, and shipped in v1.0:
 - Roles (`admin`, `operator`, `viewer`) with optional per-domain scoping, and
   API tokens
 - Spool disk guard and a maintenance drain mode
+- Adaptive health probes, outage history with availability and outage reports
+- Several primaries per domain, an "accept only during an outage" mode, and
+  recipient verification with the primary or a list synced from the mail server
+- MTA-STS and DANE for direct delivery, an MTA-STS/TLS-RPT check, a node-wide
+  ARC key, white-label MX names, and security keys (WebAuthn) as a second factor
 - Several independent nodes reporting to one another, with configuration drift
   detection (the queue itself is not replicated)
 - A companion CLI (`xeronmxctl`) and a Helm chart
@@ -168,7 +173,9 @@ First boot opens a web wizard at `http://<host>:8080`:
 > per-user `allowed_domains` (v6), the authentication results of each
 > message and the per-domain lists of known recipients (v7), the Amazon SES
 > identity of each domain (v11), and each domain's sending counters, SES
-> feedback and suspension (v12). Secrets in those tables (private keys, relay passwords, signing secrets)
+> feedback and suspension (v12), and the outage history, recipient callout
+> cache and sources, security keys, the node ARC key and the per-domain
+> fallback primaries, accept mode, MX name and report addresses (v13). Secrets in those tables (private keys, relay passwords, signing secrets)
 > are sealed with the same
 > master key the spool uses, so reading the database alone yields nothing usable.
 
@@ -248,6 +255,10 @@ POST   /api/v1/setup                  → create it (refused once one exists)
 POST   /api/v1/auth/login             → start a session
 POST   /api/v1/auth/logout            → end it
 GET    /api/v1/auth/me                → the signed-in account and its role
+GET    /api/v1/auth/webauthn          → the account's security keys
+POST   /api/v1/auth/webauthn/register/begin  → options to register one (password required)
+POST   /api/v1/auth/webauthn/register/finish → store it
+DELETE /api/v1/auth/webauthn/:id      → remove one (password required)
 GET    /api/v1/auth/oidc/login        → begin single sign-on (302 to the provider)
 GET    /api/v1/auth/oidc/callback     → finish it, and start a session
 
@@ -280,9 +291,17 @@ POST   /api/v1/domains/:id/sending/suspend → stop the domain's submissions by 
 POST   /api/v1/domains/:id/sending/resume  → lift a suspension (the count restarts)  [admin]
 GET    /api/v1/domains/:id/dmarc      → DMARC guidance for the domain
 POST   /api/v1/domains/:id/dmarc/check → query the live record over DoH
+GET    /api/v1/domains/:id/outages    → availability over ?days= (30) and each outage with the mail it held
+GET    /api/v1/domains/:id/mta-sts    → MTA-STS and TLS-RPT check, and a suggested policy
+DELETE /api/v1/domains/:id/recipient-checks → forget the answers cached from recipient callouts [operator]
+GET    /api/v1/domains/:id/recipient-source → where the known recipients are synced from
+PUT    /api/v1/domains/:id/recipient-source → set it (mailcow, posteio, stalwart, url) [admin]
+DELETE /api/v1/domains/:id/recipient-source → stop syncing (the list stays)    [admin]
+POST   /api/v1/domains/:id/recipient-source/sync → sync now                    [admin]
 
 # Queue
-GET    /api/v1/queue?status=queued    → queued mail (paginated)
+GET    /api/v1/queue?status=queued    → queued mail (paginated; ?q= searches, the answer has the total)
+POST   /api/v1/queue/bulk             → retry, release or delete by ids or by filter (5000 at most, dry run) [operator]
 GET    /api/v1/queue/:id              → one message, without its body
 GET    /api/v1/queue/:id/raw          → raw .eml body (audit logged)             [operator]
 POST   /api/v1/queue/:id/retry        → force a retry now                        [operator]
@@ -294,6 +313,11 @@ GET    /api/v1/smtp-users             → submission accounts                   
 POST   /api/v1/smtp-users             → add one                                  [admin]
 PATCH  /api/v1/smtp-users/:id         → update it                                [admin]
 DELETE /api/v1/smtp-users/:id         → remove it                                [admin]
+GET    /api/v1/arc                    → the node's ARC key and its record        [fleet]
+POST   /api/v1/arc                    → generate or rotate it (starts inactive)  [admin]
+PATCH  /api/v1/arc                    → activate (checks DNS first unless forced) or deactivate it [admin]
+DELETE /api/v1/arc                    → delete it                                [admin]
+POST   /api/v1/arc/check              → does the published record match          [fleet]
 GET    /api/v1/routes                 → per-destination outbound routes          [fleet]
 POST   /api/v1/routes                 → add one                                  [admin]
 PATCH  /api/v1/routes/:id             → update it                                [admin]

@@ -28,6 +28,7 @@ import (
 	"github.com/xeron-be/xeron-mx/internal/proxy"
 	"github.com/xeron-be/xeron-mx/internal/spam"
 	"github.com/xeron-be/xeron-mx/internal/store"
+	"github.com/xeron-be/xeron-mx/internal/verify"
 )
 
 type Notifier interface {
@@ -54,6 +55,10 @@ type Server struct {
 	diskCheck   diskguard.CheckFunc
 
 	spamDefer bool
+
+	verifier    *verify.Verifier
+	healthEvery time.Duration
+	rechecker   Rechecker
 
 	srv *smtp.Server
 }
@@ -103,6 +108,14 @@ func (s *Server) SetDNSBL(c *dnsbl.Checker)             { s.dnsbl = c }
 func (s *Server) SetClamAV(c *clamav.Scanner)           { s.clamav = c }
 func (s *Server) SetAuthChecker(c *authres.Checker)     { s.auth = c }
 func (s *Server) SetMaintenance(m *maintenance.Manager) { s.maintenance = m }
+func (s *Server) SetVerifier(v *verify.Verifier)        { s.verifier = v }
+func (s *Server) SetRechecker(r Rechecker)              { s.rechecker = r }
+
+type Rechecker interface {
+	Recheck(ctx context.Context, d *store.Domain, wait bool)
+}
+
+func (s *Server) SetProbeInterval(d time.Duration) { s.healthEvery = d }
 func (s *Server) SetDiskGuard(path string, minBytes int64, check diskguard.CheckFunc) {
 	s.diskPath = path
 	s.minDisk = minBytes
@@ -321,6 +334,27 @@ func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
 		}
 	}
 
+	primaryUp := s.srv.primaryUp(ctx, d)
+	if primaryUp && s.srv.rechecker != nil {
+		if d.AcceptMode == store.AcceptOutage {
+			checkCtx, cancelCheck := context.WithTimeout(context.Background(), 20*time.Second)
+			s.srv.rechecker.Recheck(checkCtx, d, true)
+			cancelCheck()
+			primaryUp = s.srv.primaryUp(ctx, d)
+		} else {
+			s.srv.rechecker.Recheck(context.Background(), d, false)
+		}
+	}
+	if d.AcceptMode == store.AcceptOutage && primaryUp {
+		s.srv.count.DeferredPrimaryUp.Add(1)
+		s.log.Info("deferred: the primary is up and this domain only takes mail during an outage", "domain", domainName)
+		return &smtp.SMTPError{
+			Code:         451,
+			EnhancedCode: smtp.EnhancedCode{4, 4, 5},
+			Message:      "This is a backup MX and the primary mail server for " + domainName + " is available, deliver there",
+		}
+	}
+
 	known, err := s.srv.db.RecipientAllowed(ctx, d.ID, to)
 	if err != nil {
 		s.log.Error("recipient lookup failed", "domain", domainName, "error", err)
@@ -333,6 +367,36 @@ func (s *session) Rcpt(to string, _ *smtp.RcptOptions) error {
 			Code:         550,
 			EnhancedCode: smtp.EnhancedCode{5, 1, 1},
 			Message:      "Recipient address rejected: user unknown",
+		}
+	}
+
+	if d.VerifyRecipients && s.srv.verifier != nil {
+		listed, err := s.srv.db.HasRecipientList(ctx, d.ID)
+		if err != nil {
+			s.log.Error("recipient list lookup failed", "domain", domainName, "error", err)
+			return tempError("temporarily unable to verify recipient")
+		}
+		if !listed {
+			checkCtx, cancelCheck := context.WithTimeout(context.Background(), 30*time.Second)
+			verdict := s.srv.verifier.Check(checkCtx, d, to, primaryUp)
+			cancelCheck()
+			switch verdict {
+			case verify.Reject:
+				s.srv.count.MessagesRejected.Add(1)
+				s.log.Info("rejected recipient unknown to the primary", "domain", domainName)
+				return &smtp.SMTPError{
+					Code:         550,
+					EnhancedCode: smtp.EnhancedCode{5, 1, 1},
+					Message:      "Recipient address rejected: user unknown",
+				}
+			case verify.TempFail:
+				s.log.Warn("recipient check limit reached, deferring", "domain", domainName)
+				return &smtp.SMTPError{
+					Code:         451,
+					EnhancedCode: smtp.EnhancedCode{4, 7, 1},
+					Message:      "Too many recipient checks for this domain, try again later",
+				}
+			}
 		}
 	}
 
@@ -683,6 +747,27 @@ func (s *session) checkMalware(ctx context.Context, id string, size int64) (*cla
 }
 
 func (s *Server) cfgSpamDefer() bool { return s.spamDefer }
+
+func (s *Server) primaryUp(ctx context.Context, d *store.Domain) bool {
+	st, err := s.db.PrimaryStatusFor(ctx, d.ID)
+	if err != nil || !st.IsUp || st.LastCheck == nil || st.ConsecutiveFailures > 0 {
+		return false
+	}
+	return time.Since(*st.LastCheck) <= s.staleAfter(d)
+}
+
+func (s *Server) staleAfter(d *store.Domain) time.Duration {
+	every := s.healthEvery
+	if every <= 0 {
+		every = 2 * time.Minute
+	}
+	if d.ProbeInterval != nil {
+		if own := time.Duration(*d.ProbeInterval) * time.Second; own > every {
+			every = own
+		}
+	}
+	return 3 * every
+}
 
 func (s *session) recordEvent(ctx context.Context, typ string, queueID *string, data map[string]any) {
 	if data == nil {

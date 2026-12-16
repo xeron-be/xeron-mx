@@ -106,6 +106,60 @@ type domain struct {
 	Primary     *struct {
 		IsUp bool `json:"is_up"`
 	} `json:"primary"`
+	FallbackHosts    []string `json:"fallback_hosts"`
+	AcceptMode       string   `json:"accept_mode"`
+	VerifyRecipients bool     `json:"verify_recipients"`
+	MXHostname       string   `json:"mx_hostname"`
+	Availability     *struct {
+		Percent float64 `json:"percent"`
+		Outages int     `json:"outages"`
+	} `json:"availability_30d"`
+}
+
+type domainFlags struct {
+	fallback, acceptMode, mxHostname, reportTo *string
+	verify                                     *bool
+	probe                                      *int
+}
+
+func addDomainFlags(fs *flag.FlagSet) domainFlags {
+	return domainFlags{
+		fallback:   fs.String("fallback", "", "other primaries to try in order, comma-separated (host or host:port)"),
+		acceptMode: fs.String("accept-mode", "", "always | outage (refuse with 451 while the primary is up)"),
+		mxHostname: fs.String("mx-hostname", "", "the MX name this domain publishes for XeronMX (white label)"),
+		reportTo:   fs.String("report-to", "", "addresses that get the outage report, comma-separated"),
+		verify:     fs.Bool("verify-recipients", false, "ask the primary whether each recipient exists"),
+		probe:      fs.Int("probe-interval", 0, "seconds between probes while all is well (0 for the node default)"),
+	}
+}
+
+func (f domainFlags) into(fs *flag.FlagSet, body map[string]any) {
+	fs.Visit(func(fl *flag.Flag) {
+		switch fl.Name {
+		case "fallback":
+			body["fallback_hosts"] = splitComma(*f.fallback)
+		case "accept-mode":
+			body["accept_mode"] = *f.acceptMode
+		case "mx-hostname":
+			body["mx_hostname"] = *f.mxHostname
+		case "report-to":
+			body["report_to"] = splitComma(*f.reportTo)
+		case "verify-recipients":
+			body["verify_recipients"] = *f.verify
+		case "probe-interval":
+			body["probe_interval_seconds"] = *f.probe
+		}
+	})
+}
+
+func splitComma(v string) []string {
+	out := []string{}
+	for _, p := range strings.Split(v, ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func cmdDomains(ctx context.Context, c *Client, args []string) error {
@@ -146,6 +200,7 @@ func cmdDomains(ctx context.Context, c *Client, args []string) error {
 		port := fs.Int("port", 25, "port on the primary")
 		tlsMode := fs.String("tls", "starttls", "none | opportunistic | starttls | tls")
 		retention := fs.Int("retention-hours", 168, "how long to hold undeliverable mail")
+		extra := addDomainFlags(fs)
 		args, err := parseMixed(fs, rest)
 		if err != nil {
 			return err
@@ -154,14 +209,16 @@ func cmdDomains(ctx context.Context, c *Client, args []string) error {
 			return errors.New("usage: xeronmxctl domains add <domain> <primary-host> [flags]")
 		}
 
-		var created domain
-		err = c.post(ctx, "/api/v1/domains", map[string]any{
+		body := map[string]any{
 			"name":            args[0],
 			"primary_host":    args[1],
 			"primary_port":    *port,
 			"primary_tls":     *tlsMode,
 			"retention_hours": *retention,
-		}, &created)
+		}
+		extra.into(fs, body)
+		var created domain
+		err = c.post(ctx, "/api/v1/domains", body, &created)
 		if err != nil {
 			return err
 		}
@@ -171,6 +228,204 @@ func cmdDomains(ctx context.Context, c *Client, args []string) error {
 		note("Added %s (id %d), holding for %s.",
 			created.Name, created.ID, fmt.Sprintf("%dh", created.Retention))
 		note("Publish a secondary MX record for it, then run: xeronmxctl domains test %d", created.ID)
+		return nil
+
+	case "set":
+		fs := flag.NewFlagSet("domains set", flag.ContinueOnError)
+		host := fs.String("primary", "", "primary host")
+		port := fs.Int("port", 0, "port on the primary")
+		tlsMode := fs.String("tls", "", "none | opportunistic | starttls | tls")
+		retention := fs.Int("retention-hours", 0, "how long to hold undeliverable mail")
+		enabled := fs.Bool("enabled", true, "accept mail for the domain")
+		extra := addDomainFlags(fs)
+		args, err := parseMixed(fs, rest)
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			return errors.New("usage: xeronmxctl domains set <id> [flags]")
+		}
+		body := map[string]any{}
+		fs.Visit(func(fl *flag.Flag) {
+			switch fl.Name {
+			case "primary":
+				body["primary_host"] = *host
+			case "port":
+				body["primary_port"] = *port
+			case "tls":
+				body["primary_tls"] = *tlsMode
+			case "retention-hours":
+				body["retention_hours"] = *retention
+			case "enabled":
+				body["enabled"] = *enabled
+			}
+		})
+		extra.into(fs, body)
+		if len(body) == 0 {
+			return errors.New("nothing to change: pass at least one flag (see xeronmxctl domains set --help)")
+		}
+		var updated domain
+		if err := c.patch(ctx, "/api/v1/domains/"+args[0], body, &updated); err != nil {
+			return err
+		}
+		if jsonOut {
+			return emit(updated)
+		}
+		note("Updated %s.", updated.Name)
+		if len(updated.FallbackHosts) > 0 {
+			note("  fallback primaries  %s", strings.Join(updated.FallbackHosts, ", "))
+		}
+		note("  accept mode         %s", updated.AcceptMode)
+		note("  verify recipients   %v", updated.VerifyRecipients)
+		if updated.MXHostname != "" {
+			note("  mx hostname         %s", updated.MXHostname)
+		}
+		return nil
+
+	case "source":
+		fs := flag.NewFlagSet("domains source", flag.ContinueOnError)
+		provider := fs.String("provider", "", "mailcow | posteio | stalwart | url")
+		srcURL := fs.String("url", "", "base URL of the mail server's admin API, or the list's URL for the url provider")
+		username := fs.String("username", "", "account for basic authentication (Poste.io, Stalwart, url)")
+		secretEnv := fs.String("secret-env", "", "name of the environment variable holding the API key or password")
+		remove := fs.Bool("rm", false, "stop syncing; the current list stays")
+		syncNow := fs.Bool("sync", false, "sync now and show the result")
+		args, err := parseMixed(fs, rest)
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			return errors.New("usage: xeronmxctl domains source <id> [--provider P --url U [--username N] [--secret-env VAR] | --sync | --rm]")
+		}
+		path := "/api/v1/domains/" + args[0] + "/recipient-source"
+		type source struct {
+			Configured bool       `json:"configured"`
+			Provider   string     `json:"provider"`
+			URL        string     `json:"url"`
+			Username   string     `json:"username"`
+			HasSecret  bool       `json:"has_secret"`
+			LastSyncAt *time.Time `json:"last_sync_at"`
+			LastError  string     `json:"last_error"`
+			LastCount  int        `json:"last_count"`
+		}
+		var src source
+		switch {
+		case *remove:
+			err = c.delete(ctx, path, &src)
+		case *provider != "":
+			body := map[string]any{"provider": *provider, "url": *srcURL, "username": *username}
+			if *secretEnv != "" {
+				v, ok := os.LookupEnv(*secretEnv)
+				if !ok {
+					return fmt.Errorf("%s is not set", *secretEnv)
+				}
+				body["secret"] = v
+			}
+			err = c.put(ctx, path, body, &src)
+		case *syncNow:
+			var res struct {
+				Outcome struct {
+					Count    int    `json:"count"`
+					Added    int    `json:"added"`
+					Removed  int    `json:"removed"`
+					CatchAll bool   `json:"catch_all"`
+					Error    string `json:"error"`
+				} `json:"outcome"`
+			}
+			if err := c.post(ctx, path+"/sync", nil, &res); err != nil {
+				return err
+			}
+			if jsonOut {
+				return emit(res)
+			}
+			switch {
+			case res.Outcome.Error != "":
+				return fmt.Errorf("sync failed: %s", res.Outcome.Error)
+			case res.Outcome.CatchAll:
+				note("The domain has a catch-all at the source: no list is kept, every address is accepted.")
+			default:
+				note("%d addresses (%d added, %d removed).", res.Outcome.Count, res.Outcome.Added, res.Outcome.Removed)
+			}
+			return nil
+		default:
+			err = c.get(ctx, path, &src)
+		}
+		if err != nil {
+			return err
+		}
+		if jsonOut {
+			return emit(src)
+		}
+		if !src.Configured {
+			note("No source: the list of known recipients is managed by hand.")
+			return nil
+		}
+		note("provider    %s", src.Provider)
+		note("url         %s", src.URL)
+		if src.Username != "" {
+			note("username    %s", src.Username)
+		}
+		note("secret      %v", src.HasSecret)
+		note("last sync   %s", ago(src.LastSyncAt))
+		note("addresses   %d", src.LastCount)
+		if src.LastError != "" {
+			warn("last error  %s", src.LastError)
+		}
+		return nil
+
+	case "outages":
+		fs := flag.NewFlagSet("domains outages", flag.ContinueOnError)
+		days := fs.Int("days", 30, "how far back to look")
+		args, err := parseMixed(fs, rest)
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			return errors.New("usage: xeronmxctl domains outages <id> [--days N]")
+		}
+		var body struct {
+			Days         int `json:"days"`
+			Availability struct {
+				Percent  float64 `json:"percent"`
+				Outages  int     `json:"outages"`
+				Downtime int64   `json:"downtime_seconds"`
+			} `json:"availability"`
+			Outages []struct {
+				StartedAt time.Time  `json:"started_at"`
+				EndedAt   *time.Time `json:"ended_at"`
+				Duration  int64      `json:"duration_seconds"`
+				Error     string     `json:"error"`
+				Messages  struct {
+					Held      int64 `json:"held"`
+					Delivered int64 `json:"delivered"`
+					Pending   int64 `json:"pending"`
+				} `json:"messages"`
+			} `json:"outages"`
+		}
+		if err := c.get(ctx, fmt.Sprintf("/api/v1/domains/%s/outages?days=%d", args[0], *days), &body); err != nil {
+			return err
+		}
+		if jsonOut {
+			return emit(body)
+		}
+		note("Primary available %.3f%% over %d days: %d outage(s), %s down in total.",
+			body.Availability.Percent, body.Days, body.Availability.Outages,
+			(time.Duration(body.Availability.Downtime) * time.Second).String())
+		if len(body.Outages) == 0 {
+			return nil
+		}
+		note("")
+		t := newTable("STARTED", "DURATION", "HELD", "DELIVERED", "WAITING", "ERROR")
+		for _, o := range body.Outages {
+			dur := (time.Duration(o.Duration) * time.Second).String()
+			if o.EndedAt == nil {
+				dur += " (ongoing)"
+			}
+			t.row(o.StartedAt.Local().Format("2006-01-02 15:04"), dur,
+				strconv.FormatInt(o.Messages.Held, 10), strconv.FormatInt(o.Messages.Delivered, 10),
+				strconv.FormatInt(o.Messages.Pending, 10), truncate(o.Error, 40))
+		}
+		t.flush()
 		return nil
 
 	case "rm":
@@ -282,7 +537,7 @@ func cmdDomains(ctx context.Context, c *Client, args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown subcommand %q (try list, add, rm, test, recipients)", sub)
+		return fmt.Errorf("unknown subcommand %q (try list, add, set, rm, test, outages, recipients, source)", sub)
 	}
 }
 
@@ -313,11 +568,19 @@ func cmdQueue(ctx context.Context, c *Client, args []string) error {
 		direction := fs.String("direction", "", "inbound | outbound")
 		limit := fs.Int("limit", 50, "how many to show")
 		quarantined := fs.Bool("quarantined", false, "only messages held in quarantine")
+		search := fs.String("search", "", "text to find in the id, sender, recipients, subject or client address")
+		domainID := fs.Int("domain", 0, "only this domain id")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
 
 		q := url.Values{}
+		if *search != "" {
+			q.Set("q", *search)
+		}
+		if *domainID > 0 {
+			q.Set("domain_id", strconv.Itoa(*domainID))
+		}
 		if *status != "" {
 			q.Set("status", *status)
 		}
@@ -332,6 +595,7 @@ func cmdQueue(ctx context.Context, c *Client, args []string) error {
 		var body struct {
 			Messages []message `json:"messages"`
 			Count    int       `json:"count"`
+			Total    int64     `json:"total"`
 		}
 		if err := c.get(ctx, "/api/v1/queue?"+q.Encode(), &body); err != nil {
 			return err
@@ -357,7 +621,7 @@ func cmdQueue(ctx context.Context, c *Client, args []string) error {
 		}
 		t.flush()
 		note("")
-		note("%d shown of %d matching.", len(body.Messages), body.Count)
+		note("%d shown of %d matching.", len(body.Messages), body.Total)
 		return nil
 
 	case "show":
@@ -428,8 +692,59 @@ func cmdQueue(ctx context.Context, c *Client, args []string) error {
 		note("Released from quarantine and queued for delivery.")
 		return nil
 
+	case "bulk":
+		fs := flag.NewFlagSet("queue bulk", flag.ContinueOnError)
+		ids := fs.String("ids", "", "message ids, comma-separated")
+		domainID := fs.Int("domain", 0, "every message of this domain id")
+		status := fs.String("status", "", "queued | delivering | delivered | failed | expired")
+		quarantined := fs.Bool("quarantined", false, "only messages held in quarantine")
+		search := fs.String("search", "", "text to find in the id, sender, recipients, subject or client address")
+		dryRun := fs.Bool("dry-run", false, "say how many messages would change, change nothing")
+		args, err := parseMixed(fs, rest)
+		if err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			return errors.New("usage: xeronmxctl queue bulk <retry|rm|release> [--ids a,b | --domain N --status S --quarantined --search T] [--dry-run]")
+		}
+		action := args[0]
+		if action == "rm" {
+			action = "delete"
+		}
+		body := map[string]any{"action": action, "dry_run": *dryRun}
+		if *ids != "" {
+			body["ids"] = splitComma(*ids)
+		} else {
+			filter := map[string]any{"domain_id": *domainID, "status": *status, "q": *search}
+			if *quarantined {
+				filter["quarantined"] = "true"
+			}
+			if *domainID == 0 && *status == "" && *search == "" && !*quarantined {
+				return errors.New("refusing to act on the whole queue: narrow it with --ids, --domain, --status, --quarantined or --search")
+			}
+			body["filter"] = filter
+		}
+		var res struct {
+			Matched int  `json:"matched"`
+			Done    int  `json:"done"`
+			Skipped int  `json:"skipped"`
+			DryRun  bool `json:"dry_run"`
+		}
+		if err := c.post(ctx, "/api/v1/queue/bulk", body, &res); err != nil {
+			return err
+		}
+		if jsonOut {
+			return emit(res)
+		}
+		if res.DryRun {
+			note("Would %s %d of %d matching message(s); %d would be skipped.", args[0], res.Done, res.Matched, res.Skipped)
+			return nil
+		}
+		note("%s: %d done, %d skipped, of %d matching.", args[0], res.Done, res.Skipped, res.Matched)
+		return nil
+
 	default:
-		return fmt.Errorf("unknown subcommand %q (try list, show, retry, rm, release)", sub)
+		return fmt.Errorf("unknown subcommand %q (try list, show, retry, rm, release, bulk)", sub)
 	}
 }
 

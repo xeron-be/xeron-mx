@@ -122,6 +122,26 @@ func (db *DB) CountPendingForDomain(ctx context.Context, domainID int64) (int64,
 	return n, nil
 }
 
+func (db *DB) PendingInboundByDomain(ctx context.Context) (map[int64]int64, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT domain_id, COUNT(*) FROM queue
+		WHERE direction = 'inbound' AND status IN ('queued','delivering') AND quarantined_at IS NULL
+		GROUP BY domain_id`)
+	if err != nil {
+		return nil, fmt.Errorf("store: pending by domain: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var id, n int64
+		if err := rows.Scan(&id, &n); err != nil {
+			return nil, err
+		}
+		out[id] = n
+	}
+	return out, rows.Err()
+}
+
 func (db *DB) ClaimBatch(ctx context.Context, workerID string, limit int, now time.Time) ([]*Message, error) {
 	rows, err := db.QueryContext(ctx, `
 		UPDATE queue
@@ -307,22 +327,12 @@ type ListFilter struct {
 	Limit       int
 	Offset      int
 	Quarantined int
+	Search      string
 }
 
-func (db *DB) ListMessages(ctx context.Context, f ListFilter) ([]*Message, error) {
-	if f.Limit <= 0 || f.Limit > 500 {
-		f.Limit = 100
-	}
+func (f ListFilter) where() (string, []any) {
 	var args []any
-	query := `
-		SELECT id, domain_id, envelope_from, envelope_to, subject, size_bytes,
-		       received_at, expires_at, status, attempts, next_retry_at,
-		       last_error, delivered_at, remote_addr, direction,
-		       spam_score, spam_action, quarantined_at, quarantine_reason,
-		          auth_results, sender_authenticated, malware_scan
-		FROM queue
-		WHERE 1=1`
-
+	query := ` WHERE 1=1`
 	if f.Status != "" {
 		query += ` AND status = ?`
 		args = append(args, string(f.Status))
@@ -349,6 +359,58 @@ func (db *DB) ListMessages(ctx context.Context, f ListFilter) ([]*Message, error
 	} else if f.Quarantined == -1 {
 		query += ` AND quarantined_at IS NULL`
 	}
+	if term := strings.TrimSpace(f.Search); term != "" {
+		like := "%" + likeEscaper.Replace(strings.ToLower(term)) + "%"
+		query += ` AND (lower(id) LIKE ? ESCAPE '\' OR lower(envelope_from) LIKE ? ESCAPE '\'
+			OR lower(envelope_to) LIKE ? ESCAPE '\' OR lower(subject) LIKE ? ESCAPE '\'
+			OR lower(remote_addr) LIKE ? ESCAPE '\')`
+		args = append(args, like, like, like, like, like)
+	}
+	return query, args
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
+
+func (db *DB) CountMessages(ctx context.Context, f ListFilter) (int64, error) {
+	where, args := f.where()
+	var n int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM queue`+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count messages: %w", err)
+	}
+	return n, nil
+}
+
+func (db *DB) MatchingMessageIDs(ctx context.Context, f ListFilter, max int) ([]string, error) {
+	where, args := f.where()
+	args = append(args, max)
+	rows, err := db.QueryContext(ctx, `SELECT id FROM queue`+where+` ORDER BY received_at LIMIT ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: matching messages: %w", err)
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (db *DB) ListMessages(ctx context.Context, f ListFilter) ([]*Message, error) {
+	if f.Limit <= 0 || f.Limit > 500 {
+		f.Limit = 100
+	}
+	where, args := f.where()
+	query := `
+		SELECT id, domain_id, envelope_from, envelope_to, subject, size_bytes,
+		       received_at, expires_at, status, attempts, next_retry_at,
+		       last_error, delivered_at, remote_addr, direction,
+		       spam_score, spam_action, quarantined_at, quarantine_reason,
+		          auth_results, sender_authenticated, malware_scan
+		FROM queue` + where
 	query += ` ORDER BY received_at DESC LIMIT ? OFFSET ?`
 	args = append(args, f.Limit, f.Offset)
 

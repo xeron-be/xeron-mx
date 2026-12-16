@@ -14,6 +14,9 @@ services:
       - ${XERONMX_BINARY:-../../bin/xeronmx}:/usr/local/bin/xeronmx:ro
       - ./drill.yaml:/etc/xeronmx/xeronmx.yaml:ro
       - spool:/var/lib/xeronmx
+    environment:
+      - XERONMX_BACKUP_ENABLED
+      - XERONMX_BACKUP_INTERVAL
     ports:
       - "127.0.0.1:2525:25"
       - "127.0.0.1:8088:8080"

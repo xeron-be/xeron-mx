@@ -26,6 +26,62 @@ All notable changes to this project are documented here. The format follows
 - Builds use Go 1.26 instead of 1.25, which no longer receives security fixes,
   and `golang.org/x/net` is v0.60.0. CI now runs `govulncheck`
 
+### Changed
+
+- Health probes slow down to `health.idle_interval` (2 minutes) while the
+  primary is up and no mail is waiting for it, and stay at `health.interval`
+  otherwise. A delivery or a recipient check that reaches the primary counts as
+  a probe, and mail arriving at the backup MX while the primary is thought up
+  probes it at once. Frequent probes had a primary (Poste.io) block the node's
+  address as a scanner. Set `idle_interval: 0s` for the previous behaviour
+- The DNS guide names the domain's own MX name when it has one, with a CNAME to
+  the node, and keeps the node's name for the PTR and `smtp.hostname`
+- Resetting an account's second factor also removes its security keys
+- The schema is now v13; the upgrade from v12 runs at startup and changes
+  nothing for existing domains
+
+### Added
+
+- Outage history: every period the primary was down is recorded, each domain
+  shows its availability over 30 days and its outages with the mail held,
+  delivered and still waiting (`GET /api/v1/domains/:id/outages`,
+  `xeronmxctl domains outages`). Once the primary is back and its mail
+  delivered (or after `alerts.report_max_wait`), an outage report goes to the
+  alert channels, event webhooks (`outage_report`) and the domain's own report
+  addresses (`report_to`, through `alerts.email`)
+- Several primaries per domain (`fallback_hosts`, up to five, `host` or
+  `host:port`), tried in order for delivery, probes and recipient checks
+- Per-domain `accept_mode: outage`: while the primary answers, recipients get
+  `451 4.4.5`, so spam aimed straight at the backup MX gets nothing
+- Per-domain recipient verification with the primary (`verify_recipients`,
+  `smtp.recipient_verification`): unknown addresses are refused with
+  `550 5.1.1`, answers are cached and used during outages, and callouts are
+  capped per domain and minute
+- Known recipients synced from Mailcow, Poste.io, Stalwart (1.x JMAP management, 0.x REST) or a URL
+  (`/api/v1/domains/:id/recipient-source`, `xeronmxctl domains source`), every
+  `smtp.recipient_sync_interval`; a failed or empty read keeps the list
+- Queue search (`?q=` on sender, recipients, subject, id and client address,
+  with the total count) and bulk retry, release and delete by ids or by filter
+  (`POST /api/v1/queue/bulk`, `xeronmxctl queue bulk`), audited as one action
+- MTA-STS and TLS-RPT check per domain (`GET /api/v1/domains/:id/mta-sts`),
+  with a suggested policy that lists the backup MX
+- Direct delivery honours the destination's MTA-STS policy
+  (`outbound.mta_sts`, on) and, with a DNSSEC-validating resolver, DANE
+  (`outbound.dane`, off)
+- A node-wide ARC key (`arc.domain`, `/api/v1/arc`, `xeronmxctl arc`) that
+  seals mail for domains without a DKIM key of their own
+- Security keys and passkeys (WebAuthn) as a second factor, and
+  `http.require_admin_2fa` to make a second factor mandatory for
+  administrators; `xeronmxctl users list` and `users reset-totp`
+- White-label MX names per domain (`mx_hostname`), with an ACME certificate per
+  name served by SNI
+- `xeronmxctl domains set` to change a domain's settings
+- CI drills for a full disk (`452`, then recovery), an upgrade from the
+  previous release with mail queued, and a restore from a snapshot, the spool
+  and `master.key` (`make drill-extra`)
+- Metrics: `xeronmx_deferred_primary_up_total`, `xeronmx_recipient_checks_total`,
+  `xeronmx_recipients_unknown_total`, `xeronmx_recipient_check_limited_total`
+
 ## [1.1.0] - 2026-11-10
 
 ### Changed
