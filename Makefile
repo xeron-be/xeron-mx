@@ -81,3 +81,4 @@ drill-extra:
 	cd bin/old-src && CGO_ENABLED=0 GOOS=linux go build -trimpath -o ../xeronmx-old ./cmd/xeronmx
 	rm -rf bin/old-src
 	bash test/drill/extra.sh
+	bash test/drill/replication.sh

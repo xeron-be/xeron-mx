@@ -30,6 +30,7 @@ import (
 	"github.com/xeron-be/xeron-mx/internal/proxy"
 	"github.com/xeron-be/xeron-mx/internal/ratelimit"
 	"github.com/xeron-be/xeron-mx/internal/recipsync"
+	"github.com/xeron-be/xeron-mx/internal/replica"
 	"github.com/xeron-be/xeron-mx/internal/ses"
 	"github.com/xeron-be/xeron-mx/internal/spam"
 	"github.com/xeron-be/xeron-mx/internal/store"
@@ -44,6 +45,11 @@ type Server struct {
 	arcDomain  string
 	stsFetcher *mtasts.Fetcher
 	recipSync  *recipsync.Syncer
+	replicas   *replica.Service
+	rechecker  Rechecker
+	wake       chan<- int64
+	counters   *metrics.Counters
+	publicHits *ratelimit.Limiter
 
 	cfg      config.HTTPConfig
 	smtp     config.SMTPConfig
@@ -87,9 +93,11 @@ func New(cfg config.HTTPConfig, smtpCfg config.SMTPConfig, queueCfg config.Queue
 	s := &Server{
 		cfg: cfg, smtp: smtpCfg, queue: queueCfg,
 		db: db, blobs: blobs, log: log,
-		hub:     NewHub(),
-		limiter: ratelimit.New(loginMaxTries, loginWindow),
-		metrics: collector,
+		hub:        NewHub(),
+		limiter:    ratelimit.New(loginMaxTries, loginWindow),
+		publicHits: ratelimit.New(publicMaxMisses, publicWindow),
+		metrics:    collector,
+		counters:   &metrics.Counters{},
 
 		challenges: webauthn.NewChallenges(),
 	}
@@ -264,6 +272,32 @@ func (s *Server) routes() http.Handler {
 
 	mux.HandleFunc("POST "+cluster.HeartbeatPath, s.handleHeartbeat)
 	mux.HandleFunc("GET "+cluster.ConfigPath, s.handleClusterConfig)
+	mux.HandleFunc("POST "+replica.StorePath, s.handleStoreReplica)
+	mux.HandleFunc("POST "+replica.HeldPath, s.handleReplicasHeld)
+	mux.HandleFunc("POST "+replica.PromotedPath, s.handleReplicasPromoted)
+	mux.HandleFunc("GET /api/v1/cluster/replication", s.fleetWide(s.handleReplicationStatus))
+
+	mux.HandleFunc("GET /api/v1/usage", s.authed(s.handleUsage))
+	mux.HandleFunc("GET /api/v1/domains/{id}/usage", s.authed(s.handleDomainUsage))
+
+	mux.HandleFunc("POST /api/v1/domains/{id}/flush", s.operator(s.handleFlushDomain))
+	mux.HandleFunc("GET /api/v1/domains/{id}/flush-token", s.authed(s.handleGetFlushToken))
+	mux.HandleFunc("POST /api/v1/domains/{id}/flush-token", s.admin(s.handleCreateFlushToken))
+	mux.HandleFunc("DELETE /api/v1/domains/{id}/flush-token", s.admin(s.handleDeleteFlushToken))
+	mux.HandleFunc("POST /flush/{token}", s.handlePublicFlush)
+
+	mux.HandleFunc("GET /api/v1/domains/{id}/status-page", s.authed(s.handleGetStatusPage))
+	mux.HandleFunc("PUT /api/v1/domains/{id}/status-page", s.admin(s.handleSetStatusPage))
+	mux.HandleFunc("DELETE /api/v1/domains/{id}/status-page", s.admin(s.handleDeleteStatusPage))
+	mux.HandleFunc("GET /status/{token}", s.handlePublicStatus)
+
+	mux.HandleFunc("GET /api/v1/domains/{id}/emergency", s.admin(s.handleGetEmergency))
+	mux.HandleFunc("PUT /api/v1/domains/{id}/emergency", s.admin(s.handleSetEmergency))
+	mux.HandleFunc("POST /api/v1/domains/{id}/emergency/links", s.admin(s.handleCreateEmergencyLink))
+	mux.HandleFunc("DELETE /api/v1/domains/{id}/emergency/links/{link}", s.admin(s.handleRevokeEmergencyLink))
+	mux.HandleFunc("GET /emergency/{token}", s.handleEmergencyInbox)
+	mux.HandleFunc("GET /emergency/{token}/{message}", s.handleEmergencyMessage)
+	mux.HandleFunc("GET /emergency/{token}/{message}/{part}", s.handleEmergencyAttachment)
 
 	mux.HandleFunc("GET /api/v1/maintenance/drain", s.operator(s.handleGetDrain))
 	mux.HandleFunc("POST /api/v1/maintenance/drain", s.admin(s.handleSetDrain))

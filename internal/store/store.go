@@ -51,7 +51,10 @@ var schemaV12SQL string
 //go:embed schema_v13.sql
 var schemaV13SQL string
 
-const schemaVersion = 13
+//go:embed schema_v14.sql
+var schemaV14SQL string
+
+const schemaVersion = 14
 
 type DB struct {
 	*sql.DB
@@ -174,6 +177,11 @@ func (db *DB) migrate(ctx context.Context) error {
 	if current < 13 {
 		if _, err := tx.ExecContext(ctx, schemaV13SQL); err != nil {
 			return fmt.Errorf("store: apply schema v13: %w", err)
+		}
+	}
+	if current < 14 {
+		if _, err := tx.ExecContext(ctx, schemaV14SQL); err != nil {
+			return fmt.Errorf("store: apply schema v14: %w", err)
 		}
 	}
 

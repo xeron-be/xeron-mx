@@ -483,6 +483,18 @@ const (
 	EventWebhookUpdated = "webhook_updated"
 	EventWebhookDeleted = "webhook_deleted"
 	EventClusterSynced  = "cluster_config_synced"
+
+	EventDomainFlushed      = "domain_flushed"
+	EventReplicasTakenOver  = "replicas_taken_over"
+	EventMailHandedOver     = "mail_handed_over"
+	EventEmergencyAccess    = "emergency_access"
+	EventEmergencyLinkMade  = "emergency_link_created"
+	EventEmergencyLinkGone  = "emergency_link_revoked"
+	EventEmergencyAccessSet = "emergency_access_set"
+	EventStatusPageSet      = "status_page_set"
+	EventStatusPageDeleted  = "status_page_deleted"
+	EventFlushTokenCreated  = "flush_token_created"
+	EventFlushTokenDeleted  = "flush_token_deleted"
 )
 
 type EventCategory struct {
@@ -502,6 +514,7 @@ func EventCatalogue() []EventCategory {
 			EventSESVerified, EventSESFailed,
 			EventSendingWarning, EventSendingSuspended,
 			EventOutageReport, EventRecipientsSynced, EventRecipientsSyncFailed,
+			EventReplicasTakenOver, EventMailHandedOver, EventDomainFlushed,
 		}},
 		{Name: "admin", Types: []string{
 			EventLogin, EventLoginFailed, EventAdminRead, EventAdminDelete,
@@ -512,6 +525,9 @@ func EventCatalogue() []EventCategory {
 			EventTokenCreated, EventTokenDeleted, EventWebhookCreated,
 			EventWebhookUpdated, EventWebhookDeleted, EventClusterSynced,
 			EventSESDeleted, EventSendingResumed, EventBulkAction,
+			EventEmergencyAccess, EventEmergencyLinkMade, EventEmergencyLinkGone,
+			EventEmergencyAccessSet, EventStatusPageSet, EventStatusPageDeleted,
+			EventFlushTokenCreated, EventFlushTokenDeleted,
 		}},
 	}
 }

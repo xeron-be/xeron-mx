@@ -39,8 +39,10 @@ All notable changes to this project are documented here. The format follows
 - The DNS guide names the domain's own MX name when it has one, with a CNAME to
   the node, and keeps the node's name for the PTR and `smtp.hostname`
 - Resetting an account's second factor also removes its security keys
-- The schema is now v13; the upgrade from v12 runs at startup and changes
-  nothing for existing domains
+- The schema is now v14; the upgrade from v12 or v13 runs at startup and
+  changes nothing for existing domains
+- The dashboard no longer reports quarantined mail as "still queued" while
+  every primary is up; it says how many messages wait in quarantine instead
 
 ### Added
 
@@ -81,8 +83,34 @@ All notable changes to this project are documented here. The format follows
 - CI drills for a full disk (`452`, then recovery), an upgrade from the
   previous release with mail queued, and a restore from a snapshot, the spool
   and `master.key` (`make drill-extra`)
+- Replication of held mail to a second node (`cluster.replication`): each
+  accepted message is copied to another node before `250`; the copy is dropped
+  once the original is delivered, and delivered by that node if the first stays
+  silent for `takeover_after` (30m), after which the returning node does not
+  send it again. `required: true` answers `451` when no node took the copy.
+  Status in the panel's *Cluster* page and `GET /api/v1/cluster/replication`
+- Deliver held mail now: `POST /api/v1/domains/:id/flush`,
+  `xeronmxctl domains flush`, and a secret per-domain flush URL the primary can
+  call when it comes back (`/flush/:token`, `xeronmxctl domains flush-url`), in
+  place of SMTP `ETRN`
+- A public status page per domain (`/status/:token`), in five languages: the
+  primary's state, the mail kept meanwhile, 90 daily bars of availability with
+  the downtime of each day on hover, and the past incidents; also as JSON. It
+  credits XeronMX and Xeron in its footer
+- Usage per domain and day (received, bytes, delivered, failed, expired, sent,
+  peak held, outage time) in the panel's *Usage* page, `GET /api/v1/usage`,
+  `GET /api/v1/domains/:id/usage` (JSON or CSV) and `xeronmxctl usage`
+- Emergency read access, off by default per domain: an administrator creates a
+  link (72 hours at most) that shows one recipient the mail held for them, as
+  text with attachments to download; every access is recorded, and links can
+  be revoked
+- Browser tests of the admin panel with Playwright, run in CI against the real
+  daemon
 - Metrics: `xeronmx_deferred_primary_up_total`, `xeronmx_recipient_checks_total`,
-  `xeronmx_recipients_unknown_total`, `xeronmx_recipient_check_limited_total`
+  `xeronmx_recipients_unknown_total`, `xeronmx_recipient_check_limited_total`,
+  `xeronmx_replicas_sent_total`, `xeronmx_replicas_failed_total`,
+  `xeronmx_replicas_promoted_total`, `xeronmx_flush_requests_total`,
+  `xeronmx_emergency_reads_total`
 
 ## [1.1.0] - 2026-11-10
 

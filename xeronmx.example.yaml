@@ -556,6 +556,27 @@ cluster:
   # so there is nothing to copy. A follower will report drift it cannot resolve.
   sync_config: false
 
+  # Keep a second copy of every held message on another node, so losing one
+  # node's disk does not lose the mail on it. Before answering 250, the node
+  # streams the message to the healthiest peer, which stores it aside without
+  # delivering it. The copy is dropped once the original is delivered, failed
+  # or expired. When a node stays silent for takeover_after, the peer holding
+  # its copies delivers them itself, and the returning node fails what was
+  # taken over instead of delivering it a second time. Mail sent in the last
+  # moments before a node went silent may still arrive twice: a duplicate
+  # rather than a loss is the trade.
+  #
+  # Needs cluster.enabled, peers and advertise_url on every node.
+  replication:
+    enabled: false              # Environment: XERONMX_CLUSTER_REPLICATION_ENABLED
+    # Answer 451 instead of 250 when no peer took the copy, so the sender keeps
+    # the message and retries. Only with three nodes or more: with two, a
+    # restart of one makes the other defer everything.
+    required: false             # Environment: XERONMX_CLUSTER_REPLICATION_REQUIRED
+    # At least three cluster intervals.
+    takeover_after: 30m         # Environment: XERONMX_CLUSTER_REPLICATION_TAKEOVER_AFTER
+    timeout: 30s                # Environment: XERONMX_CLUSTER_REPLICATION_TIMEOUT
+
 log:
   level: info                   # debug | info | warn | error
   format: json                  # json | text

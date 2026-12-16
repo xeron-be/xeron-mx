@@ -6,6 +6,7 @@ import { Alert, Card, Empty, PageHead, Pill } from "../components/ui";
 import { useAsync } from "../useAsync";
 import { useT } from "../i18n";
 import { AdvancedSection, availabilityTone, percentDown, CalloutCache, MTASTSSection, OutagesSection, RecipientSourceBlock } from "./DomainExtras";
+import { EmergencySection, FlushSection, StatusPageSection, UsageSection } from "./DomainAccess";
 
 export function Domains({
     refreshKey,
@@ -198,6 +199,10 @@ function DomainCard({
     const [showAdvanced, setShowAdvanced] = useState(false);
     const [showOutages, setShowOutages] = useState(false);
     const [showSts, setShowSts] = useState(false);
+    const [showFlush, setShowFlush] = useState(false);
+    const [showStatus, setShowStatus] = useState(false);
+    const [showEmergency, setShowEmergency] = useState(false);
+    const [showUsage, setShowUsage] = useState(false);
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState("");
 
@@ -384,6 +389,20 @@ function DomainCard({
                     <button className="btn-sm" onClick={() => setShowSts(!showSts)}>
                         MTA-STS
                     </button>
+                    <button className="btn-sm" onClick={() => setShowFlush(!showFlush)}>
+                        {t("pa.flushButton")}
+                    </button>
+                    <button className="btn-sm" onClick={() => setShowStatus(!showStatus)}>
+                        {t("pa.statusButton")}
+                    </button>
+                    <button className="btn-sm" onClick={() => setShowUsage(!showUsage)}>
+                        {t("pa.usageButton")}
+                    </button>
+                    {canEdit && (
+                        <button className="btn-sm" onClick={() => setShowEmergency(!showEmergency)}>
+                            {t("pa.emButton")}
+                        </button>
+                    )}
                     {canEdit && (
                         <button className="btn-sm" onClick={() => setShowAdvanced(!showAdvanced)}>
                             {t("dx.advanced")}
@@ -498,6 +517,14 @@ function DomainCard({
             {showOutages && <OutagesSection domain={domain} />}
 
             {showSts && <MTASTSSection domain={domain} />}
+
+            {showFlush && <FlushSection domain={domain} canFlush={canTest} canEdit={canEdit} />}
+
+            {showStatus && <StatusPageSection domain={domain} canEdit={canEdit} />}
+
+            {showUsage && <UsageSection domain={domain} />}
+
+            {showEmergency && canEdit && <EmergencySection domain={domain} canEdit={canEdit} />}
 
             {showDmarc && (
                 <DMARCSection

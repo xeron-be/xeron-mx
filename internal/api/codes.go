@@ -162,4 +162,13 @@ const (
 	ErrRecipientSourceNotFound   = "recipient_source_not_found"
 	ErrRecipientSourceFailed     = "recipient_source_failed"
 	ErrRecipientSyncFailed       = "recipient_sync_failed"
+	ErrInsufficientStorage       = "insufficient_storage"
+	ErrInvalidReplica            = "invalid_replica"
+	ErrReplicaStoreFailed        = "replica_store_failed"
+	ErrInvalidStatusPage         = "invalid_status_page"
+	ErrEmergencyDisabled         = "emergency_access_disabled"
+	ErrInvalidEmergencyLink      = "invalid_emergency_link"
+	ErrEmergencyLinkNotFound     = "emergency_link_not_found"
+	ErrInvalidUsageWindow        = "invalid_usage_window"
+	ErrUsageReadFailed           = "usage_read_failed"
 )

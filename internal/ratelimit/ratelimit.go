@@ -52,3 +52,16 @@ func (l *Limiter) Reset(key string) {
 	defer l.mu.Unlock()
 	delete(l.attempts, key)
 }
+
+func (l *Limiter) Blocked(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	cutoff := time.Now().Add(-l.window)
+	n := 0
+	for _, t := range l.attempts[key] {
+		if t.After(cutoff) {
+			n++
+		}
+	}
+	return n >= l.max
+}

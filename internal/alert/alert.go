@@ -112,6 +112,24 @@ func (a *Alerter) Notify(event string, payload map[string]any) {
 				"Drain the queue or raise queue.max_messages / queue.max_bytes.",
 			Data: payload,
 		})
+	case store.EventReplicasTakenOver:
+		origin, _ := payload["origin"].(string)
+		n, _ := payload["messages"].(int)
+		detail := fmt.Sprintf("Cluster node %s has been silent for longer than cluster.replication.takeover_after, "+
+			"so this node is now delivering the %d message(s) it held copies of. If %s comes back with its "+
+			"spool intact it drops the copies still waiting there; mail it had already sent before going silent "+
+			"may arrive twice.", origin, n, origin)
+		if unknown, ok := payload["unknown_domains"].([]string); ok && len(unknown) > 0 {
+			detail += fmt.Sprintf(" Copies for %s were kept, not taken over: those domains are not configured here.",
+				strings.Join(unknown, ", "))
+		}
+		a.emit(Alert{
+			Key:      "replicas_taken_over:" + origin,
+			Severity: SeverityCritical,
+			Title:    fmt.Sprintf("Took over the held mail of silent node %s", origin),
+			Detail:   detail,
+			Data:     payload,
+		})
 	case store.EventSESFailed:
 		domain, _ := payload["domain"].(string)
 		identity, _ := payload["identity"].(string)

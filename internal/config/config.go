@@ -110,6 +110,18 @@ type ClusterConfig struct {
 	Timeout time.Duration `yaml:"timeout"`
 
 	SyncConfig bool `yaml:"sync_config"`
+
+	Replication ReplicationConfig `yaml:"replication"`
+}
+
+type ReplicationConfig struct {
+	Enabled bool `yaml:"enabled"`
+
+	Required bool `yaml:"required"`
+
+	TakeoverAfter time.Duration `yaml:"takeover_after"`
+
+	Timeout time.Duration `yaml:"timeout"`
 }
 
 type SpamConfig struct {
@@ -480,6 +492,10 @@ func Default() Config {
 			Role:     "follower",
 			Interval: 30 * time.Second,
 			Timeout:  10 * time.Second,
+			Replication: ReplicationConfig{
+				TakeoverAfter: 30 * time.Minute,
+				Timeout:       30 * time.Second,
+			},
 		},
 		Log: LogConfig{Level: "info", Format: "json"},
 	}
@@ -707,6 +723,10 @@ func applyEnv(cfg *Config) {
 	str("XERONMX_CLUSTER_SECRET", &cfg.Cluster.Secret)
 	dur("XERONMX_CLUSTER_INTERVAL", &cfg.Cluster.Interval)
 	boolean("XERONMX_CLUSTER_SYNC_CONFIG", &cfg.Cluster.SyncConfig)
+	boolean("XERONMX_CLUSTER_REPLICATION_ENABLED", &cfg.Cluster.Replication.Enabled)
+	boolean("XERONMX_CLUSTER_REPLICATION_REQUIRED", &cfg.Cluster.Replication.Required)
+	dur("XERONMX_CLUSTER_REPLICATION_TAKEOVER_AFTER", &cfg.Cluster.Replication.TakeoverAfter)
+	dur("XERONMX_CLUSTER_REPLICATION_TIMEOUT", &cfg.Cluster.Replication.Timeout)
 	if v, ok := os.LookupEnv("XERONMX_CLUSTER_PEERS"); ok && v != "" {
 		cfg.Cluster.Peers = splitList(v)
 	}
@@ -1035,6 +1055,25 @@ func (c *Config) Validate() error {
 		if c.Cluster.SyncConfig && c.ClusterRole() == NodeFollower && len(c.Cluster.Peers) == 0 {
 			return fmt.Errorf("cluster.sync_config is on for a follower with no peers, " +
 				"so there is nothing to pull configuration from")
+		}
+	}
+	if r := c.Cluster.Replication; r.Enabled {
+		if !c.Cluster.Enabled {
+			return fmt.Errorf("cluster.replication.enabled needs cluster.enabled: copies go to the other cluster nodes")
+		}
+		if len(c.Cluster.Peers) == 0 {
+			return fmt.Errorf("cluster.replication.enabled needs at least one entry in cluster.peers")
+		}
+		if c.Cluster.AdvertiseURL == "" {
+			return fmt.Errorf("cluster.replication.enabled needs cluster.advertise_url, " +
+				"so the node holding a copy can ask this one whether it still needs it")
+		}
+		if r.Timeout <= 0 {
+			return fmt.Errorf("cluster.replication.timeout must be positive")
+		}
+		if min := 3 * c.Cluster.Interval; r.TakeoverAfter < min {
+			return fmt.Errorf("cluster.replication.takeover_after must be at least three cluster intervals (%s), "+
+				"or a node that misses a heartbeat would have its mail delivered twice", min)
 		}
 	}
 	return nil

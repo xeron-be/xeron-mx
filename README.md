@@ -274,6 +274,21 @@ def verify(secret: bytes, headers, body: bytes) -> bool:
 ### High Availability & Clustering
 Multiple XeronMX nodes operate in a shared-nothing model behind equal-priority MX records. Nodes gossip operational telemetry (queue depth, primary state, config fingerprints) over peer-to-peer HTTPS. With `sync_config: true`, followers synchronize domain configurations from the primary node to prevent configuration drift.
 
+### Replicating Held Mail to a Second Node
+With `cluster.replication.enabled`, a node streams every message it accepts to the healthiest other node before answering `250`, signed with the cluster secret and checked against its SHA-256. The copy waits there without being delivered, and goes as soon as the original is delivered, failed or expired. If a node stays silent for `cluster.replication.takeover_after` (30 minutes), the node holding its copies delivers them itself and raises a critical alert; when the silent node comes back, it fails what was taken over instead of sending it again. A disk lost with mail on it therefore no longer loses that mail. The trade is a possible duplicate: a message delivered in the last seconds before a node went silent can arrive twice. With `required: true` (three nodes or more), mail no other node took is refused with `451` so the sender keeps it. Mail accepted while no peer was reachable is copied later. Panel: *Cluster*; API: `GET /api/v1/cluster/replication`.
+
+### Delivering Held Mail Now (in Place of ETRN)
+When the primary comes back, held mail normally goes at its next retry. *Deliver now* on a domain (`POST /api/v1/domains/:id/flush`, `xeronmxctl domains flush <id>`) probes the primary at once and, if it answers, sends everything held for it immediately. For the primary itself there is a secret flush URL (`xeronmxctl domains flush-url <id> --new`): calling `curl -fsS -X POST https://mx2.you.com/flush/xfl_...` from its boot script or monitoring pulls its mail the moment it is back, without an account. The URL is shown once, can be replaced or removed, and wrong tokens are rate limited. SMTP `ETRN` itself is not offered: the SMTP library XeronMX uses has no hook for extra commands.
+
+### Public Status Page per Domain
+Publish a page per domain (`PUT /api/v1/domains/:id/status-page`) at an unguessable address under your node's own name, for the domain's users or your customer's helpdesk: whether the mail server answers, since when it is down, that incoming mail is being kept safe meanwhile, optionally how many messages are waiting (quarantined mail left out), 90 daily bars of availability whose downtime shows on hover or keyboard focus, and the past incidents. It loads nothing from elsewhere and runs no script. It never shows addresses, subjects or the primary's error. It follows the visitor's language (English, French, German, Spanish, Dutch), refreshes itself every minute, and also answers JSON (`?format=json`, with the downtime of each day) for a monitoring tool. Its footer reads "Powered by XeronMX · made by Xeron", with links to the project and to xeron.be. A new link can be generated at any time.
+
+### Usage per Domain
+Every domain's activity is counted per day: messages and bytes received, delivered, failed, expired, sent out through submission, the peak of mail held at once, and the time its primary was down (`GET /api/v1/usage`, `GET /api/v1/domains/:id/usage`, `?days=` or `?month=YYYY-MM`, JSON or `?format=csv`). Panel: *Usage*, with a CSV export; CLI: `xeronmxctl usage --month 2026-12 --csv`. Accounts limited to some domains only see theirs. Figures are kept for 400 days.
+
+### Emergency Read Access to Held Mail
+During a long outage, someone may need a message that is waiting here. An administrator can allow emergency access for a domain (off by default, ideally with its owner's agreement) and create a link for one recipient, valid 72 hours at most. The link shows only the mail currently held for that address, never quarantined mail, as plain text (HTML is reduced to text, nothing remote is loaded) with its attachments as downloads. Every list, read and download is recorded in the timeline with the visitor's address, links can be revoked one by one, and turning the access off revokes them all. Once the primary is back and the mail delivered, the link has nothing left to show.
+
 ---
 
 ## Command Line Client (`xeronmxctl`)
@@ -293,6 +308,13 @@ xeronmxctl queue retry 01J8Z...
 
 # Replace a domain's known recipients (one address per line):
 xeronmxctl domains recipients 1 --file recipients.txt
+
+# Deliver held mail now, or create a flush URL for the primary to call:
+xeronmxctl domains flush 1
+xeronmxctl domains flush-url 1 --new
+
+# Usage per domain for a month, as CSV:
+xeronmxctl usage --month 2026-12 --csv > usage.csv
 
 # Change a domain's settings, see its outages:
 xeronmxctl domains set 1 --fallback mail2.you.com --accept-mode outage --verify-recipients

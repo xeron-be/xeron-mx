@@ -373,6 +373,10 @@ func cmdDomains(ctx context.Context, c *Client, args []string) error {
 		}
 		return nil
 
+	case "flush":
+		return cmdFlush(ctx, c, rest)
+	case "flush-url":
+		return cmdFlushURL(ctx, c, rest)
 	case "outages":
 		fs := flag.NewFlagSet("domains outages", flag.ContinueOnError)
 		days := fs.Int("days", 30, "how far back to look")
@@ -537,7 +541,7 @@ func cmdDomains(ctx context.Context, c *Client, args []string) error {
 		return nil
 
 	default:
-		return fmt.Errorf("unknown subcommand %q (try list, add, set, rm, test, outages, recipients, source)", sub)
+		return fmt.Errorf("unknown subcommand %q (try list, add, set, rm, test, flush, flush-url, outages, recipients, source)", sub)
 	}
 }
 

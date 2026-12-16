@@ -11,6 +11,7 @@ import { Filters } from "./pages/Filters";
 import { Queue } from "./pages/Queue";
 import { Sending } from "./pages/Sending";
 import { Settings } from "./pages/Settings";
+import { Usage } from "./pages/Usage";
 
 type Tab =
     | "overview"
@@ -20,6 +21,7 @@ type Tab =
     | "sending"
     | "cluster"
     | "settings"
+    | "usage"
     | "events";
 
 const TABS: { key: Tab; label: TranslationKey }[] = [
@@ -29,6 +31,7 @@ const TABS: { key: Tab; label: TranslationKey }[] = [
     { key: "filters", label: "nav.filters" },
     { key: "sending", label: "nav.sending" },
     { key: "cluster", label: "nav.cluster" },
+    { key: "usage", label: "nav.usage" },
     { key: "settings", label: "nav.settings" },
     { key: "events", label: "nav.timeline" },
 ];
@@ -192,6 +195,7 @@ export function App() {
                             onChanged={refresh}
                         />
                     )}
+                    {tab === "usage" && <Usage refreshKey={refreshKey} />}
                     {tab === "events" && <Events refreshKey={refreshKey} />}
                 </ErrorBoundaryless>
             </main>

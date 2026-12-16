@@ -20,7 +20,8 @@ Usage:
 Commands:
   login       Save the server URL and API token for later runs
   status      Overall state: primaries, queue depth, certificate
-  domains     list | add | set | rm | test | outages | recipients | source
+  domains     list | add | set | rm | test | flush | flush-url | outages | recipients | source
+  usage       Mail received, delivered and held per domain (--days, --month, --csv)
   queue       list | show | retry | rm | release | bulk
   events      Recent timeline entries
   filters     list
@@ -128,6 +129,8 @@ func run() error {
 		return cmdUsers(ctx, client, rest)
 	case "arc":
 		return cmdARC(ctx, client, rest)
+	case "usage":
+		return cmdUsage(ctx, client, rest)
 	default:
 		fmt.Fprint(os.Stderr, usage)
 		return fmt.Errorf("unknown command %q", command)

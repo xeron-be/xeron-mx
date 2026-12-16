@@ -137,6 +137,11 @@
 {{- $c := get $cfg "cluster" -}}
 {{- $_ := set $c "interval" .Values.cluster.interval -}}
 {{- $_ := set $c "sync_config" .Values.cluster.syncConfig -}}
+{{- with .Values.cluster.replication -}}
+{{- if .enabled -}}
+{{- $_ := set $c "replication" (dict "enabled" true "required" (default false .required) "takeover_after" (default "30m" .takeoverAfter) "timeout" (default "30s" .timeout)) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 
 {{- with .Values.extraConfig -}}

@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { api, type ClusterState } from "../api";
+import { api, type ClusterState, type ReplicationStatus } from "../api";
 import { bytes, relative } from "../format";
 import { Alert, Card, Empty, PageHead, Pill } from "../components/ui";
 import { useAsync } from "../useAsync";
 import { useT } from "../i18n";
+import { duration } from "./DomainExtras";
 
 export function Cluster({
     refreshKey,
@@ -17,6 +18,8 @@ export function Cluster({
     const t = useT();
     const [error, setError] = useState("");
     const state = useAsync<ClusterState>(api.cluster, [refreshKey]);
+    const replication = useAsync<ReplicationStatus>(api.replication, [refreshKey]);
+    const rep = replication.data;
 
     async function forget(nodeID: string) {
         if (!confirm(t("cluster.forgetConfirm", { node: nodeID }))) return;
@@ -68,7 +71,19 @@ export function Cluster({
 
             {error && <Alert>{error}</Alert>}
 
-            <Alert tone="ok">{t("cluster.notSharedNotice")}</Alert>
+            {rep?.enabled ? (
+                <Alert tone={rep.own && rep.own.unreplicated > 0 ? "warn" : "ok"}>
+                    <strong>{t("rep.onTitle")}</strong>{" "}
+                    {t("rep.onBody", {
+                        copied: String(rep.own?.replicated ?? 0),
+                        single: String(rep.own?.unreplicated ?? 0),
+                        after: duration(rep.takeover_after_seconds ?? 0),
+                    })}
+                    {rep.required && <> {t("rep.required")}</>}
+                </Alert>
+            ) : (
+                <Alert tone="ok">{t("cluster.notSharedNotice")}</Alert>
+            )}
 
             {drifted > 0 && (
                 <Alert tone="bad">
@@ -166,6 +181,39 @@ export function Cluster({
                     </div>
                 )}
             </Card>
+
+            {rep?.enabled && (
+                <Card>
+                    <h2 style={{ marginBottom: ".6rem" }}>{t("rep.holdingTitle")}</h2>
+                    {rep.holding.length === 0 ? (
+                        <Empty title={t("rep.holdingNone")} />
+                    ) : (
+                        <div className="table-wrap">
+                            <table>
+                                <thead>
+                                    <tr>
+                                        <th>{t("rep.thOrigin")}</th>
+                                        <th>{t("rep.thMessages")}</th>
+                                        <th>{t("rep.thOldest")}</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {rep.holding.map((h) => (
+                                        <tr key={h.node}>
+                                            <td><strong>{h.node}</strong></td>
+                                            <td>
+                                                {h.messages}
+                                                <div className="stat-note">{bytes(h.bytes)}</div>
+                                            </td>
+                                            <td>{relative(h.oldest_stored_at)}</td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </Card>
+            )}
         </>
     );
 }

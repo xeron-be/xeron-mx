@@ -478,6 +478,7 @@ export interface Status {
         pending: number;
         pending_bytes: number;
         total: number;
+        pending_quarantined?: number;
         max_messages: number;
         max_bytes: number;
         retention: string;
@@ -599,6 +600,97 @@ export interface DomainInput {
     report_to?: string[];
 }
 
+export interface FlushResult {
+    domain: string;
+    primary_up: boolean;
+    pulled_forward: number;
+    pending?: number;
+    last_check?: string;
+    last_error?: string;
+}
+
+export interface FlushToken {
+    configured: boolean;
+    prefix?: string;
+    created_at?: string;
+    last_used_at?: string | null;
+    token?: string;
+    url?: string;
+}
+
+export interface StatusPage {
+    enabled: boolean;
+    title?: string;
+    show_counts?: boolean;
+    created_at?: string;
+    path?: string;
+    url?: string;
+}
+
+export interface EmergencyLink {
+    id: number;
+    recipient: string;
+    created_by: string;
+    created_at: string;
+    expires_at: string;
+    revoked_at?: string | null;
+    last_used_at?: string | null;
+    views: number;
+    active: boolean;
+}
+
+export interface EmergencyAccess {
+    enabled: boolean;
+    max_hours: number;
+    links: EmergencyLink[];
+}
+
+export interface UsageDay {
+    day: string;
+    received: number;
+    received_bytes: number;
+    delivered: number;
+    failed: number;
+    expired: number;
+    sent: number;
+    peak_held: number;
+    outage_seconds: number;
+}
+
+export interface DomainUsage {
+    id: number;
+    name: string;
+    totals: UsageDay;
+    days: UsageDay[];
+}
+
+export interface UsageReport {
+    from: string;
+    to: string;
+    domains: DomainUsage[];
+}
+
+export type UsageWindow = { days: number } | { month: string };
+
+export interface ReplicationStatus {
+    enabled: boolean;
+    required?: boolean;
+    takeover_after_seconds?: number;
+    own?: { replicated: number; unreplicated: number };
+    holding: { node: string; messages: number; bytes: number; oldest_stored_at: string }[];
+}
+
+function usageQuery(w: UsageWindow, csv = false): string {
+    const q = new URLSearchParams("days" in w ? { days: String(w.days) } : { month: w.month });
+    if (csv) q.set("format", "csv");
+    return q.toString();
+}
+
+export function usageCSVURL(w: UsageWindow, domainId?: number): string {
+    const path = domainId ? `/domains/${domainId}/usage` : "/usage";
+    return `${BASE}${path}?${usageQuery(w, true)}`;
+}
+
 export const api = {
     setupStatus: () => request<SetupStatus>("/setup"),
     setup: (email: string, password: string) => post<User>("/setup", { email, password }),
@@ -666,6 +758,26 @@ export const api = {
         }),
     outages: (id: number, days = 30) => request<OutageHistory>(`/domains/${id}/outages?days=${days}`),
     checkMTASTS: (id: number) => request<MTASTSCheck>(`/domains/${id}/mta-sts`),
+    flushDomain: (id: number) => post<FlushResult>(`/domains/${id}/flush`),
+    getFlushToken: (id: number) => request<FlushToken>(`/domains/${id}/flush-token`),
+    createFlushToken: (id: number) => post<FlushToken>(`/domains/${id}/flush-token`),
+    deleteFlushToken: (id: number) => request<FlushToken>(`/domains/${id}/flush-token`, { method: "DELETE" }),
+    getStatusPage: (id: number) => request<StatusPage>(`/domains/${id}/status-page`),
+    setStatusPage: (id: number, body: { title?: string; show_counts?: boolean; new_link?: boolean }) =>
+        request<StatusPage>(`/domains/${id}/status-page`, { method: "PUT", body: JSON.stringify(body) }),
+    deleteStatusPage: (id: number) => request<StatusPage>(`/domains/${id}/status-page`, { method: "DELETE" }),
+    getEmergency: (id: number) => request<EmergencyAccess>(`/domains/${id}/emergency`),
+    setEmergency: (id: number, enabled: boolean) =>
+        request<EmergencyAccess>(`/domains/${id}/emergency`, { method: "PUT", body: JSON.stringify({ enabled }) }),
+    createEmergencyLink: (id: number, recipient: string, hours: number) =>
+        post<{ id: number; recipient: string; expires_at: string; url: string }>(`/domains/${id}/emergency/links`, {
+            recipient,
+            hours,
+        }),
+    revokeEmergencyLink: (id: number, link: number) =>
+        request<unknown>(`/domains/${id}/emergency/links/${link}`, { method: "DELETE" }),
+    usage: (w: UsageWindow) => request<UsageReport>(`/usage?${usageQuery(w)}`),
+    domainUsage: (id: number, w: UsageWindow) => request<UsageReport>(`/domains/${id}/usage?${usageQuery(w)}`),
     clearRecipientChecks: (id: number) =>
         request<{ cleared: boolean }>(`/domains/${id}/recipient-checks`, { method: "DELETE" }),
     getRecipientSource: (id: number) => request<RecipientSource>(`/domains/${id}/recipient-source`),
@@ -800,6 +912,7 @@ export const api = {
     },
 
     cluster: () => request<ClusterState>("/cluster"),
+    replication: () => request<ReplicationStatus>("/cluster/replication"),
     forgetNode: (id: string) =>
         request<{ forgotten: string }>(`/cluster/nodes/${encodeURIComponent(id)}`, {
             method: "DELETE",

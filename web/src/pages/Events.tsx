@@ -96,6 +96,25 @@ export function describeEvent(e: TimelineEvent): string {
         }));
         return parts.join(" · ");
     }
+    if (e.type === "emergency_access") {
+        parts.push(translate("events.emergency", { action: label("events.emAction", str("action")), recipient: str("recipient") }));
+        if (str("attachment")) parts.push(str("attachment"));
+        if (str("ip")) parts.push(translate("events.fromIp", { value: str("ip") }));
+        return parts.join(" · ");
+    }
+    if (e.type === "replicas_taken_over") {
+        parts.push(translate("events.takenOver", { node: str("origin"), n: String(num("messages")) }));
+        return parts.join(" · ");
+    }
+    if (e.type === "mail_handed_over") {
+        parts.push(translate("events.handedOver", { node: str("node"), n: String(num("messages")) }));
+        return parts.join(" · ");
+    }
+    if (e.type === "domain_flushed") {
+        parts.push(translate(d.primary_up ? "events.flushedUp" : "events.flushedDown", { n: String(num("pulled_forward")) }));
+        if (str("via") === "flush_url") parts.push(translate("events.viaFlushURL"));
+    }
+    if (e.type === "emergency_link_created" && str("recipient")) parts.push(str("recipient"));
     if (e.type === "login_failed" || !str("by")) {
         if (str("email")) parts.push(str("email"));
     }

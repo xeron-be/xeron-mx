@@ -62,6 +62,18 @@ func TestHelmChartRendersLoadableConfig(t *testing.T) {
 			"--set", "cluster.enabled=true",
 			"--set", "cluster.syncConfig=true",
 		}, nil},
+		{"replicated cluster", []string{
+			"--set", "replicaCount=3",
+			"--set", "cluster.enabled=true",
+			"--set", "cluster.replication.enabled=true",
+			"--set", "cluster.replication.required=true",
+			"--set", "cluster.replication.takeoverAfter=45m",
+		}, func(t *testing.T, c *Config) {
+			r := c.Cluster.Replication
+			if !r.Enabled || !r.Required || r.TakeoverAfter.String() != "45m0s" || r.Timeout.String() != "30s" {
+				t.Fatalf("replication = %+v", r)
+			}
+		}},
 		{"oidc", []string{
 			"--set", "oidc.enabled=true",
 			"--set", "oidc.issuer=https://id.example.com",

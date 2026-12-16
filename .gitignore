@@ -25,3 +25,5 @@ xeronmx.yaml
 .DS_Store
 
 web/tsconfig.tsbuildinfo
+web/playwright-report/
+web/test-results/

@@ -405,6 +405,12 @@ func (s *Sender) maintain(ctx context.Context) {
 	if _, err := s.db.PurgeEvents(ctx, 50000); err != nil {
 		s.log.Error("event purge failed", "error", err)
 	}
+	if _, err := s.db.PurgeUsage(ctx, now.AddDate(0, 0, -400)); err != nil {
+		s.log.Error("usage purge failed", "error", err)
+	}
+	if _, err := s.db.PurgeEmergencyLinks(ctx, now.AddDate(0, 0, -90)); err != nil {
+		s.log.Error("emergency link purge failed", "error", err)
+	}
 }
 
 func (s *Sender) record(ctx context.Context, typ string, m *store.Message, data map[string]any) {

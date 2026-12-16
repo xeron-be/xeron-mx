@@ -59,6 +59,7 @@ type Server struct {
 	verifier    *verify.Verifier
 	healthEvery time.Duration
 	rechecker   Rechecker
+	replicator  Replicator
 
 	srv *smtp.Server
 }
@@ -110,6 +111,14 @@ func (s *Server) SetAuthChecker(c *authres.Checker)     { s.auth = c }
 func (s *Server) SetMaintenance(m *maintenance.Manager) { s.maintenance = m }
 func (s *Server) SetVerifier(v *verify.Verifier)        { s.verifier = v }
 func (s *Server) SetRechecker(r Rechecker)              { s.rechecker = r }
+
+type Replicator interface {
+	Enabled() bool
+	Required() bool
+	Replicate(ctx context.Context, m *store.Message, domain string) (string, error)
+}
+
+func (s *Server) SetReplicator(r Replicator) { s.replicator = r }
 
 type Rechecker interface {
 	Recheck(ctx context.Context, d *store.Domain, wait bool)
@@ -600,10 +609,33 @@ func (s *session) Data(r io.Reader) error {
 		score := verdict.Score
 		msg.SpamScore = &score
 	}
+	replicaNode := ""
+	if quarantine == "" && s.srv.replicator != nil && s.srv.replicator.Enabled() {
+		node, err := s.srv.replicator.Replicate(ctx, msg, s.domain)
+		switch {
+		case err == nil:
+			replicaNode = node
+		case s.srv.replicator.Required():
+			s.srv.blobs.Delete(id)
+			s.log.Warn("refused: no other cluster node took a copy and replication is required", "id", id, "error", err)
+			return &smtp.SMTPError{
+				Code:         451,
+				EnhancedCode: smtp.EnhancedCode{4, 3, 0},
+				Message:      "Unable to store a second copy of the message, try again later",
+			}
+		default:
+			s.log.Warn("accepted without a second copy on another node", "id", id, "error", err)
+		}
+	}
 	if err := s.srv.db.Enqueue(ctx, msg); err != nil {
 		s.srv.blobs.Delete(id)
 		s.log.Error("enqueue failed", "id", id, "error", err)
 		return tempError("temporarily unable to store message")
+	}
+	if replicaNode != "" {
+		if err := s.srv.db.SetReplicaNode(ctx, id, replicaNode); err != nil {
+			s.log.Warn("copy stored but not recorded", "id", id, "node", replicaNode, "error", err)
+		}
 	}
 	if quarantine != "" {
 		if err := s.srv.db.Quarantine(ctx, id, quarantine); err != nil {

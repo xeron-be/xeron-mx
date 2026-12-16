@@ -35,6 +35,7 @@ import (
 	"github.com/xeron-be/xeron-mx/internal/oidc"
 	"github.com/xeron-be/xeron-mx/internal/proxy"
 	"github.com/xeron-be/xeron-mx/internal/recipsync"
+	"github.com/xeron-be/xeron-mx/internal/replica"
 	"github.com/xeron-be/xeron-mx/internal/sender"
 	"github.com/xeron-be/xeron-mx/internal/ses"
 	"github.com/xeron-be/xeron-mx/internal/smtpd"
@@ -215,6 +216,13 @@ func run() error {
 	recipSync := recipsync.NewSyncer(db, blobs, log.With("component", "recipient-sync"), notifier, cfg.SMTP.RecipientSyncInterval)
 	apiSrv.SetRecipientSync(recipSync)
 	reporter := health.NewReporter(db, log.With("component", "outage-report"), notifier, cfg.Alerts.ReportMaxWait)
+	apiSrv.SetDelivery(checker, wake, counters)
+	replicas := replica.New(cfg.Cluster, nodeID, node.HealthyWithin(), db, blobs,
+		log.With("component", "replication"), counters, notifier, wake)
+	apiSrv.SetReplication(replicas)
+	if replicas.Enabled() {
+		smtpSrv.SetReplicator(replicas)
+	}
 
 	var submissionSrv *submission.Server
 	if cfg.Outbound.Enabled {
@@ -347,6 +355,12 @@ func run() error {
 		node.Run(ctx)
 	}()
 
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		replicas.Run(ctx)
+	}()
+
 	backups := backup.New(cfg.Backup, cfg.BackupDir(), db, log.With("component", "backup"))
 	wg.Add(1)
 	go func() {
@@ -392,6 +406,8 @@ func run() error {
 			reputation.Run(ctx)
 		}()
 	}
+
+	replicas.ReclaimAtStartup(ctx)
 
 	wg.Add(1)
 	go func() {
