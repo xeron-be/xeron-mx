@@ -584,7 +584,15 @@ func (s *Server) handleUpdateDomain(w http.ResponseWriter, r *http.Request) {
 			s.log.Warn("recipient checks of the old primary not cleared", "domain", d.Name, "error", err)
 		}
 	}
-	s.ok(w, http.StatusOK, s.domainJSON(r.Context(), s.reloadDomain(r.Context(), d)))
+	fresh := s.reloadDomain(r.Context(), d)
+	if changes := auditChanges(domainAuditFields(existing), domainAuditFields(fresh)); len(changes) > 0 {
+		s.log.Info("domain updated", "name", existing.Name, "fields", len(changes))
+		s.audit(r.Context(), r, &store.Event{
+			Type: store.EventDomainUpdated, DomainID: &existing.ID,
+			Data: map[string]any{"name": existing.Name, "changes": changes},
+		})
+	}
+	s.ok(w, http.StatusOK, s.domainJSON(r.Context(), fresh))
 }
 
 func (s *Server) reloadDomain(ctx context.Context, d *store.Domain) *store.Domain {
@@ -1252,19 +1260,48 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	limit := queryInt(r, "limit", 100)
-	var events []*store.Event
-	if allowedIDs != nil {
-		events, err = s.db.ListEventsForDomains(r.Context(), allowedIDs, limit)
-	} else {
-		events, err = s.db.ListEvents(r.Context(), limit)
+	q := r.URL.Query()
+	f := store.EventFilter{
+		DomainIDs:   allowedIDs,
+		Search:      q.Get("q"),
+		SearchTypes: eventTypesParam(q.Get("types")),
+		Limit:       queryInt(r, "limit", 100),
+		Offset:      queryInt(r, "offset", 0),
+		OldestFirst: q.Get("order") == "asc",
 	}
+	if rs := []rune(f.Search); len(rs) > 200 {
+		f.Search = string(rs[:200])
+	}
+	events, err := s.db.ListEventsPage(r.Context(), f)
 	if err != nil {
 		s.fail(w, r, http.StatusInternalServerError, ErrInternal)
 		return
 	}
+	total, err := s.db.CountEvents(r.Context(), f)
+	if err != nil {
+		s.fail(w, r, http.StatusInternalServerError, ErrInternal)
+		return
+	}
+	if events == nil {
+		events = []*store.Event{}
+	}
 	s.nameEvents(r.Context(), events)
-	s.ok(w, http.StatusOK, map[string]any{"events": events})
+	s.ok(w, http.StatusOK, map[string]any{"events": events, "count": len(events), "total": total})
+}
+
+func eventTypesParam(raw string) []string {
+	var out []string
+	for _, t := range strings.Split(raw, ",") {
+		t = strings.TrimSpace(t)
+		if t == "" || len(t) > 64 || strings.Trim(t, "abcdefghijklmnopqrstuvwxyz0123456789_") != "" {
+			continue
+		}
+		out = append(out, t)
+		if len(out) == 100 {
+			break
+		}
+	}
+	return out
 }
 
 func (s *Server) nameEvents(ctx context.Context, events []*store.Event) {
@@ -1466,6 +1503,16 @@ func (s *Server) handleUpdateSMTPUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusInternalServerError, ErrSMTPUserUpdateFailed)
 		return
 	}
+	data := map[string]any{"id": id, "enabled": *req.Enabled}
+	if users, err := s.db.ListSMTPUsers(r.Context()); err == nil {
+		for _, u := range users {
+			if u.ID == id {
+				data["username"] = u.Username
+				break
+			}
+		}
+	}
+	s.audit(r.Context(), r, &store.Event{Type: store.EventSMTPUserUpdated, Data: data})
 	s.ok(w, http.StatusOK, map[string]any{"id": id, "enabled": *req.Enabled})
 }
 

@@ -91,7 +91,7 @@ Once an administrator account is registered, the setup wizard locks permanently.
 | Tag | What it is |
 |-----|------------|
 | `latest` | The newest stable release. This is what `docker-compose.yml` pulls. |
-| `1.2.0`, `1.2` | A specific release, or the newest patch of a minor version. Pin one of these in production. |
+| `1.2.1`, `1.2` | A specific release, or the newest patch of a minor version. Pin one of these in production. |
 | `edge`, `sha-<commit>` | The current `main` branch, rebuilt on every push. For testing only. |
 
 ### 2. Scripting with the REST API

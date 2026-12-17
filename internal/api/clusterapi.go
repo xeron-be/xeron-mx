@@ -171,5 +171,6 @@ func (s *Server) handleForgetNode(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.log.Warn("cluster node forgotten", "node", id, "by", admin.Email)
+	s.audit(r.Context(), r, &store.Event{Type: store.EventNodeForgotten, Data: map[string]any{"node": id}})
 	s.ok(w, http.StatusOK, map[string]any{"forgotten": id})
 }

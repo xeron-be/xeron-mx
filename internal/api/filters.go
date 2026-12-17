@@ -164,6 +164,12 @@ func (s *Server) handleUpdateFilter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.reloadFilters(r)
+	if changes := auditChanges(filterAuditFields(existing), filterAuditFields(f)); len(changes) > 0 {
+		s.audit(r.Context(), r, &store.Event{
+			Type: store.EventFilterUpdated,
+			Data: map[string]any{"filter_id": f.ID, "filter": f.Name, "changes": changes},
+		})
+	}
 	s.ok(w, http.StatusOK, filterJSON(f))
 }
 

@@ -376,6 +376,81 @@ func (db *DB) ListEventsForDomains(ctx context.Context, domainIDs []int64, limit
 	return scanEvents(rows)
 }
 
+type EventFilter struct {
+	DomainIDs   []int64
+	Search      string
+	SearchTypes []string
+	Limit       int
+	Offset      int
+	OldestFirst bool
+}
+
+func (f EventFilter) where() (string, []any) {
+	var args []any
+	query := ` WHERE 1=1`
+	if f.DomainIDs != nil {
+		if len(f.DomainIDs) == 0 {
+			return ` WHERE 1=0`, nil
+		}
+		placeholders := make([]string, len(f.DomainIDs))
+		for i, id := range f.DomainIDs {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		query += fmt.Sprintf(` AND domain_id IN (%s)`, strings.Join(placeholders, ","))
+	}
+	if term := strings.TrimSpace(f.Search); term != "" {
+		like := "%" + likeEscaper.Replace(strings.ToLower(term)) + "%"
+		cond := `lower(type) LIKE ? ESCAPE '\' OR lower(data) LIKE ? ESCAPE '\'
+			OR lower(coalesce(queue_id, '')) LIKE ? ESCAPE '\'
+			OR domain_id IN (SELECT id FROM domains WHERE lower(name) LIKE ? ESCAPE '\')
+			OR user_id IN (SELECT id FROM users WHERE lower(email) LIKE ? ESCAPE '\')`
+		args = append(args, like, like, like, like, like)
+		if len(f.SearchTypes) > 0 {
+			placeholders := make([]string, len(f.SearchTypes))
+			for i, t := range f.SearchTypes {
+				placeholders[i] = "?"
+				args = append(args, t)
+			}
+			cond += fmt.Sprintf(` OR type IN (%s)`, strings.Join(placeholders, ","))
+		}
+		query += ` AND (` + cond + `)`
+	}
+	return query, args
+}
+
+func (db *DB) ListEventsPage(ctx context.Context, f EventFilter) ([]*Event, error) {
+	if f.Limit <= 0 || f.Limit > 1000 {
+		f.Limit = 100
+	}
+	if f.Offset < 0 {
+		f.Offset = 0
+	}
+	where, args := f.where()
+	order := ` ORDER BY id DESC`
+	if f.OldestFirst {
+		order = ` ORDER BY id ASC`
+	}
+	args = append(args, f.Limit, f.Offset)
+	rows, err := db.QueryContext(ctx, `
+		SELECT id, type, domain_id, queue_id, user_id, data, created_at
+		FROM events`+where+order+` LIMIT ? OFFSET ?`, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list events: %w", err)
+	}
+	defer rows.Close()
+	return scanEvents(rows)
+}
+
+func (db *DB) CountEvents(ctx context.Context, f EventFilter) (int64, error) {
+	where, args := f.where()
+	var n int64
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events`+where, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count events: %w", err)
+	}
+	return n, nil
+}
+
 func scanEvents(rows *sql.Rows) ([]*Event, error) {
 	var out []*Event
 	for rows.Next() {
@@ -495,6 +570,14 @@ const (
 	EventStatusPageDeleted  = "status_page_deleted"
 	EventFlushTokenCreated  = "flush_token_created"
 	EventFlushTokenDeleted  = "flush_token_deleted"
+
+	EventDomainUpdated          = "domain_updated"
+	EventSMTPUserUpdated        = "smtp_user_updated"
+	EventDKIMUpdated            = "dkim_key_updated"
+	EventRouteUpdated           = "route_updated"
+	EventFilterUpdated          = "filter_updated"
+	EventRecipientChecksCleared = "recipient_checks_cleared"
+	EventNodeForgotten          = "cluster_node_forgotten"
 )
 
 type EventCategory struct {
@@ -528,6 +611,9 @@ func EventCatalogue() []EventCategory {
 			EventEmergencyAccess, EventEmergencyLinkMade, EventEmergencyLinkGone,
 			EventEmergencyAccessSet, EventStatusPageSet, EventStatusPageDeleted,
 			EventFlushTokenCreated, EventFlushTokenDeleted,
+			EventDomainUpdated, EventSMTPUserUpdated, EventDKIMUpdated,
+			EventRouteUpdated, EventFilterUpdated, EventRecipientChecksCleared,
+			EventNodeForgotten,
 		}},
 	}
 }

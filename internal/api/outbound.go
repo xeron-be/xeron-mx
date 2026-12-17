@@ -173,6 +173,10 @@ func (s *Server) handleUpdateDKIM(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusInternalServerError, ErrDKIMReadFailed)
 		return
 	}
+	s.audit(r.Context(), r, &store.Event{
+		Type: store.EventDKIMUpdated, DomainID: &d.ID,
+		Data: map[string]any{"domain": d.Name, "selector": k.Selector, "enabled": *req.Enabled, "forced": req.Force},
+	})
 	out := s.dkimJSON(d, k)
 	out["configured"] = true
 	s.ok(w, http.StatusOK, out)
@@ -371,6 +375,14 @@ func (s *Server) handleUpdateRoute(w http.ResponseWriter, r *http.Request) {
 	if err := s.db.UpdateRoute(r.Context(), rt); err != nil {
 		s.fail(w, r, http.StatusInternalServerError, ErrRouteUpdateFailed)
 		return
+	}
+	changes := auditChanges(routeAuditFields(existing), routeAuditFields(rt))
+	if len(changes) > 0 || req.RelayPassword != "" {
+		data := map[string]any{"route_id": rt.ID, "destination": rt.Destination, "changes": changes}
+		if req.RelayPassword != "" {
+			data["relay_password_changed"] = true
+		}
+		s.audit(r.Context(), r, &store.Event{Type: store.EventRouteUpdated, Data: data})
 	}
 	s.ok(w, http.StatusOK, routeJSON(rt))
 }

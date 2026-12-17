@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useT } from "../i18n";
 
 export function Pill({
     tone,
@@ -68,5 +69,35 @@ export function PageHead({
             </div>
             {actions && <div className="row">{actions}</div>}
         </div>
+    );
+}
+
+export function Pager({
+    page,
+    pageSize,
+    total,
+    onPage,
+}: {
+    page: number;
+    pageSize: number;
+    total: number;
+    onPage: (page: number) => void;
+}) {
+    const t = useT();
+    const pages = Math.max(1, Math.ceil(total / pageSize));
+    if (total <= pageSize) return null;
+    const from = page * pageSize + 1;
+    const to = Math.min(total, (page + 1) * pageSize);
+    return (
+        <nav className="pager" aria-label={t("pager.label")}>
+            <button className="btn-sm" disabled={page === 0} onClick={() => onPage(0)} aria-label={t("pager.first")}>«</button>
+            <button className="btn-sm" disabled={page === 0} onClick={() => onPage(page - 1)}>{t("pager.previous")}</button>
+            <span className="hint">
+                {t("pager.page", { page: String(page + 1), pages: String(pages) })} ·{" "}
+                {t("pager.range", { from: String(from), to: String(to), total: String(total) })}
+            </span>
+            <button className="btn-sm" disabled={page >= pages - 1} onClick={() => onPage(page + 1)}>{t("pager.next")}</button>
+            <button className="btn-sm" disabled={page >= pages - 1} onClick={() => onPage(pages - 1)} aria-label={t("pager.last")}>»</button>
+        </nav>
     );
 }

@@ -118,7 +118,22 @@ const EVENT_KEYS: Record<string, TranslationKey> = {
     status_page_deleted: "ev.status_page_deleted",
     flush_token_created: "ev.flush_token_created",
     flush_token_deleted: "ev.flush_token_deleted",
+    domain_updated: "ev.domain_updated",
+    smtp_user_updated: "ev.smtp_user_updated",
+    dkim_key_updated: "ev.dkim_key_updated",
+    route_updated: "ev.route_updated",
+    filter_updated: "ev.filter_updated",
+    recipient_checks_cleared: "ev.recipient_checks_cleared",
+    cluster_node_forgotten: "ev.cluster_node_forgotten",
 };
+
+export function eventTypesLabelled(term: string): string[] {
+    const needle = term.trim().toLocaleLowerCase();
+    if (!needle) return [];
+    return Object.entries(EVENT_KEYS)
+        .filter(([, key]) => t(key).toLocaleLowerCase().includes(needle))
+        .map(([type]) => type);
+}
 
 export function eventLabel(type: string): string {
     const key = EVENT_KEYS[type];
